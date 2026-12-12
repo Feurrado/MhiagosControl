@@ -10,35 +10,50 @@ using System.Text;
 namespace MhiagosControl
 {
     /// <summary>
-    /// Cliente da nuvem ConnectLife (Hisense), pelo login do navegador.
+    /// Cliente da nuvem ConnectLife (Hisense), pelo login com e-mail e senha.
     ///
     /// Os aparelhos nao abrem porta na rede local: o modulo Wi-Fi conversa so
-    /// com a nuvem, e o app do celular passa por ela tambem. O caminho que serve
-    /// para contas criadas com "Entrar com Google" - que nao tem senha - e o
-    /// OAuth2 do navegador, com o cliente que a Hisense publicou para o Home
-    /// Assistant:
+    /// com a nuvem, e o app do celular passa por ela tambem. O login e o do app
+    /// atual da ConnectLife (o do Home Assistant deixou de ser aceito):
     ///
-    /// 1. Abre oauth.hijuconn.com/login no navegador e a pessoa entra com o Google.
-    /// 2. A pagina devolve para my.home-assistant.io/redirect/oauth?code=...
-    ///    Essa pagina nao precisa funcionar: so o endereco dela importa.
-    /// 3. O code vira tokens; dali em diante o refresh token renova sozinho.
+    /// 1. accounts.login do Gigya com e-mail e senha devolve UID e um token de sessao.
+    /// 2. accounts.getJWT troca o token de sessao por um id_token.
+    /// 3. oauth/authorize troca o id_token por um code, e oauth/token o code por tokens.
+    ///    A senha so e usada nesse momento; dali em diante o refresh token renova sozinho.
     ///
-    /// As chamadas vao para a API de terceiros (juapi-3rd), assinadas com
-    /// HMAC-SHA256 nos cabecalhos, como na integracao oficial da Hisense para o
-    /// Home Assistant (Connectlife-LLC/HomeAssistantPlugin, MIT).
+    /// As chamadas vao para o gateway europeu, com os parametros assinados: SHA-256 da
+    /// lista "chave=valor" em ordem de chave mais um sufixo, cifrado com a chave publica
+    /// RSA do gateway (como na biblioteca comunitaria oyvindwe/connectlife, MIT).
     /// </summary>
     internal sealed class ConnectLifeNuvem
     {
-        internal const string ClientId = "9793620883275788";
-        internal const string ClientSecret = "7h1m3gZVlILyBvIFBNmzXwoFYLhkGqG9NQd2jBzuZCqJKCTyCtYwQtXi4tVBjg9B";
-        internal const string UrlDeLogin = "https://oauth.hijuconn.com/login";
+        internal const string ClientId = "5065059336212";
+        internal const string ClientSecret = "07swfKgvJhC3ydOUS9YV_SwVz0i4LKqlOLGNUukYHVMsJRF1b-iWeUGcNlXyYCeK";
+        internal const string UrlAutorizar = "https://oauth.hijuconn.com/oauth/authorize";
         internal const string UrlDoToken = "https://oauth.hijuconn.com/oauth/token";
-        internal const string Retorno = "https://my.home-assistant.io/redirect/oauth";
-        internal const string Base = "https://juapi-3rd.hijuconn.com";
+        internal const string Retorno = "https://api.connectlife.io/swagger/oauth2-redirect.html";
+        internal const string GigyaChave = "4_yhTWQmHFpZkQZDSV1uV-_A";
+        internal const string UrlGigyaLogin = "https://accounts.eu1.gigya.com/accounts.login";
+        internal const string UrlGigyaJwt = "https://accounts.eu1.gigya.com/accounts.getJWT";
+        internal const string Base = "https://clife-eu-gateway.hijuconn.com";
+        internal const string GatewayAppId = "47110565134383";
+        internal const string GatewayAppSecret = "yOzhz6junYno-nmULM3Wr7PU_dpSZN22ZdluvVWZ4uW5ZwwG8fIGCHTbrhcnU-iv";
+        internal const string GatewaySufixo = "D9519A4B756946F081B7BB5B5E8D1197";
+        private const string AgenteDoGateway = "connectlife/mhiagos";
+        private const int GigyaAceitePendente = 206001;
+
+        // Chave publica do gateway (RSA 2048, SubjectPublicKeyInfo em base64).
+        private const string ChavePublica =
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyyWrNG6q475HIHu7sMVu" +
+            "vHof6vlgPeixmxa4EL/UsvVvHPz33NnWoQetQqit9TBNzUjMXw0KlY9PXM4iqHUU" +
+            "U+dSyNDq1jZWIiJ2C2FccppswJtIKL3NRMFvT9PFh6NlP/4FUcQKojgKFbF7Kacc" +
+            "JPKYHlwaO7qgoIjLxAHlSOXGpucJcOkPzT2EqsSVnW8sn8kenvNmghXDayhgxsh6" +
+            "AyxK4kehJplEnmX/iYCfNoFXknGcLqFWYccgBz3fybvx30C/0IgU1980L8QsUAv5" +
+            "esZmN8ugnbRgLRxKRlkQQLxQAiZMZdKTAx665YflT3YMHJvEFE8c2XFgoxHzSMc4" +
+            "BwIDAQAB";
 
         private const int TokenInvalido = 100026;
         private const int RandStrRepetido = 101005;
-        private const string DigestVazio = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
         private readonly object _trava = new object();
 
@@ -77,77 +92,71 @@ namespace MhiagosControl
 
         // ---------------- login ----------------
 
-        public static string NovoEstado()
+        /// <summary>E-mail e senha da ConnectLife: Gigya, JWT, code e token. A senha nao fica guardada.</summary>
+        public void EntrarComSenha(string email, string senha)
         {
-            byte[] b = new byte[16];
-            using (RandomNumberGenerator r = RandomNumberGenerator.Create()) r.GetBytes(b);
-            return Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        }
-
-        public static string EnderecoDeLogin(string estado)
-        {
-            return UrlDeLogin + "?response_type=code&client_id=" + ClientId +
-                "&redirect_uri=" + Uri.EscapeDataString(Retorno) + "&state=" + Uri.EscapeDataString(estado);
-        }
-
-        /// <summary>
-        /// O code no endereco colado. Aceita o endereco final, o da pagina
-        /// intermediaria do Home Assistant (/redirect/_change/?redirect=oauth/?code=...)
-        /// e o codigo sozinho. Nulo quando nao ha code nenhum.
-        /// </summary>
-        public static string ExtrairCodigo(string colado, string estadoEsperado, out string erro)
-        {
-            erro = null;
-            string texto = (colado ?? "").Trim();
-            if (texto.Length == 0) { erro = T.CasaColeVazio; return null; }
-            if (texto.IndexOf("://", StringComparison.Ordinal) < 0 && texto.IndexOf("code=", StringComparison.Ordinal) < 0)
-                return texto.IndexOf(' ') < 0 ? texto : null;
-
-            Dictionary<string, string> p = Consulta(texto);
-            for (int i = 0; i < 3 && !p.ContainsKey("code"); i++)
+            Dictionary<string, object> ident = Gigya(UrlGigyaLogin, new string[] { "loginID", email, "password", senha, "APIKey", GigyaChave });
+            string erroGigya = Json.Texto(ident, "errorCode");
+            if (!string.IsNullOrEmpty(erroGigya) && erroGigya != "0")
             {
-                string aninhado;
-                if (!p.TryGetValue("redirect", out aninhado) || aninhado.IndexOf('?') < 0) break;
-                p = Consulta(aninhado);
+                Log.Write("ConnectLife: login recusado " + erroGigya + " " + Corte(Json.Texto(ident, "errorMessage")));
+                int numero;
+                int.TryParse(erroGigya, NumberStyles.Integer, CultureInfo.InvariantCulture, out numero);
+                throw new ConnectLifeErro(numero == GigyaAceitePendente ? T.CasaAceitarTermos : T.CasaSenhaErrada, true);
             }
+            string uid = Json.Texto(ident, "UID");
+            Dictionary<string, object> sessao = ident.ContainsKey("sessionInfo") ? ident["sessionInfo"] as Dictionary<string, object> : null;
+            string cookie = Json.Texto(sessao, "cookieValue");
+            if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(cookie)) throw new ConnectLifeErro(T.CasaSenhaErrada, true);
 
-            string code;
-            if (!p.TryGetValue("code", out code) || code.Length == 0) { erro = T.CasaSemCodigo; return null; }
-            string estado;
-            if (!string.IsNullOrEmpty(estadoEsperado) && p.TryGetValue("state", out estado) &&
-                estado.Length > 0 && estado != estadoEsperado)
+            Dictionary<string, object> jwt = Gigya(UrlGigyaJwt, new string[] { "APIKey", GigyaChave, "login_token", cookie });
+            string idToken = Json.Texto(jwt, "id_token");
+            if (string.IsNullOrEmpty(idToken)) throw new ConnectLifeErro(T.CasaSenhaErrada, true);
+
+            Dictionary<string, object> pedido = new Dictionary<string, object>();
+            pedido["client_id"] = ClientId;
+            pedido["redirect_uri"] = Retorno;
+            pedido["idToken"] = idToken;
+            pedido["response_type"] = "code";
+            pedido["thirdType"] = "CDC";
+            pedido["thirdClientId"] = uid;
+            HttpWebRequest req = Pedido(UrlAutorizar, "POST");
+            req.ContentType = "application/json";
+            int status;
+            string resposta = Enviar(req, Json.Escrever(pedido), out status);
+            Dictionary<string, object> o = Json.Ler(resposta) as Dictionary<string, object>;
+            string code = status == 200 ? Json.Texto(o, "code") : null;
+            if (string.IsNullOrEmpty(code))
             {
-                erro = T.CasaEstadoAntigo;
-                return null;
+                Log.Write("ConnectLife: autorizacao recusada " + status + " " + Corte(resposta));
+                throw new ConnectLifeErro(T.CasaLoginRecusado, true);
             }
-            return code;
-        }
-
-        private static Dictionary<string, string> Consulta(string texto)
-        {
-            Dictionary<string, string> d = new Dictionary<string, string>();
-            int q = texto.IndexOf('?');
-            string consulta = q >= 0 ? texto.Substring(q + 1) : texto;
-            int h = consulta.IndexOf('#');
-            if (h >= 0) consulta = consulta.Substring(0, h);
-            foreach (string par in consulta.Split('&'))
-            {
-                if (par.Length == 0) continue;
-                int eq = par.IndexOf('=');
-                string k = Uri.UnescapeDataString((eq < 0 ? par : par.Substring(0, eq)).Replace('+', ' '));
-                string v = eq < 0 ? "" : Uri.UnescapeDataString(par.Substring(eq + 1).Replace('+', ' '));
-                if (!d.ContainsKey(k)) d[k] = v;
-            }
-            return d;
-        }
-
-        public void TrocarCodigo(string code)
-        {
             Token(new Dictionary<string, string>
             {
                 { "grant_type", "authorization_code" }, { "code", code }, { "redirect_uri", Retorno },
                 { "client_id", ClientId }, { "client_secret", ClientSecret }
             });
+        }
+
+        private static Dictionary<string, object> Gigya(string url, string[] pares)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i + 1 < pares.Length; i += 2)
+            {
+                if (sb.Length > 0) sb.Append('&');
+                sb.Append(Uri.EscapeDataString(pares[i])).Append('=').Append(Uri.EscapeDataString(pares[i + 1] ?? ""));
+            }
+            HttpWebRequest req = Pedido(url, "POST");
+            req.ContentType = "application/x-www-form-urlencoded";
+            int status;
+            string resposta = Enviar(req, sb.ToString(), out status);
+            Dictionary<string, object> o = Json.Ler(resposta) as Dictionary<string, object>;
+            if (o == null)
+            {
+                Log.Write("ConnectLife: Gigya respondeu " + status + " " + Corte(resposta));
+                throw new ConnectLifeErro(T.CasaRespostaEstranha, false);
+            }
+            return o;
         }
 
         private void Renovar()
@@ -161,7 +170,7 @@ namespace MhiagosControl
             if (string.IsNullOrEmpty(RefreshToken)) throw new ConnectLifeErro(T.CasaSessaoExpirou, true);
             Token(new Dictionary<string, string>
             {
-                { "grant_type", "refresh_token" }, { "refresh_token", RefreshToken },
+                { "grant_type", "refresh_token" }, { "refresh_token", RefreshToken }, { "redirect_uri", Retorno },
                 { "client_id", ClientId }, { "client_secret", ClientSecret }
             });
         }
@@ -276,10 +285,11 @@ namespace MhiagosControl
         private Dictionary<string, object> Chamar(string url, string metodo, Dictionary<string, object> carga,
             bool repetirToken, bool repetirRandStr)
         {
-            string access = Acesso();
             Dictionary<string, object> dados = new Dictionary<string, object>();
-            if (carga != null) foreach (KeyValuePair<string, object> kv in carga) dados[kv.Key] = kv.Value;
+            dados["accessToken"] = Acesso();
             foreach (KeyValuePair<string, object> kv in Sistema()) dados[kv.Key] = kv.Value;
+            if (carga != null) foreach (KeyValuePair<string, object> kv in carga) dados[kv.Key] = kv.Value;
+            dados["sign"] = Assinar(dados);
 
             string corpo = null;
             string alvo = url;
@@ -289,20 +299,16 @@ namespace MhiagosControl
                 foreach (KeyValuePair<string, object> kv in dados)
                 {
                     if (q.Length > 0) q.Append('&');
-                    q.Append(kv.Key).Append('=').Append(kv.Value is string ? (string)kv.Value : Json.Escrever(kv.Value));
+                    q.Append(Uri.EscapeDataString(kv.Key)).Append('=')
+                        .Append(Uri.EscapeDataString(kv.Value is string ? (string)kv.Value : Json.Escrever(kv.Value)));
                 }
-                if (q.Length > 0) alvo = url + "?" + q;
+                alvo = url + "?" + q;
             }
-            else
-            {
-                dados["accessToken"] = access;
-                corpo = Json.Escrever(dados);
-            }
+            else corpo = Json.Escrever(dados);
 
             HttpWebRequest req = Pedido(alvo, metodo);
-            req.ContentType = "application/json";
-            Assinar(req, metodo, alvo, corpo);
-            if (metodo == "GET") req.Headers["accessToken"] = access;
+            req.UserAgent = AgenteDoGateway;
+            if (metodo != "GET") req.ContentType = "application/json";
 
             int status;
             string resposta = Enviar(req, corpo, out status);
@@ -313,7 +319,8 @@ namespace MhiagosControl
                 throw new ConnectLifeErro(T.CasaFalhaTemporaria, false);
             }
 
-            Dictionary<string, object> o = Json.Ler(resposta) as Dictionary<string, object>;
+            Dictionary<string, object> topo = Json.Ler(resposta) as Dictionary<string, object>;
+            Dictionary<string, object> o = topo != null && topo.ContainsKey("response") ? topo["response"] as Dictionary<string, object> : null;
             if (o == null) throw new ConnectLifeErro(T.CasaRespostaEstranha, false);
 
             string resultado = Json.Texto(o, "resultCode");
@@ -336,40 +343,61 @@ namespace MhiagosControl
             throw new ConnectLifeErro(string.Format(T.CasaErroDaNuvem, codigoTexto, desc), false);
         }
 
-        private Dictionary<string, object> Sistema()
+        private static Dictionary<string, object> Sistema()
         {
             string ts = ((long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds)
                 .ToString(CultureInfo.InvariantCulture);
+            byte[] nonce = new byte[16];
+            using (RandomNumberGenerator r = RandomNumberGenerator.Create()) r.GetBytes(nonce);
             Dictionary<string, object> d = new Dictionary<string, object>();
+            d["appId"] = GatewayAppId;
+            d["appSecret"] = GatewayAppSecret;
+            d["languageId"] = "12";
+            d["randStr"] = Hex(nonce);
             d["timeStamp"] = ts;
-            d["version"] = "8.1";
-            d["languageId"] = "1";
-            d["timezone"] = "UTC";
-            d["randStr"] = Hex(MD5.Create().ComputeHash(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N") + ts)));
-            d["appId"] = ClientId;
-            d["sourceId"] = SourceId;
-            d["platformId"] = 5L;
+            d["timezone"] = "1.0";
+            d["version"] = "5.0";
             return d;
         }
 
-        private static void Assinar(HttpWebRequest req, string metodo, string url, string corpo)
+        /// <summary>O texto que entra no SHA-256 da assinatura: "chave=valor" em ordem de chave, unidos por &amp;.</summary>
+        internal static string TextoParaAssinar(IDictionary<string, object> dados)
         {
-            DateTime agora = DateTime.UtcNow;
-            agora = new DateTime(agora.Year, agora.Month, agora.Day, agora.Hour, agora.Minute, agora.Second, DateTimeKind.Utc);
-            string data = agora.ToString("r", CultureInfo.InvariantCulture);
-            string assinar = ClientId + "\n" + metodo + " " + Caminho(url) + "\ndate: " + data +
-                "\nhi-params-encrypt: " + ClientId + "\n";
-            string assinatura;
-            using (HMACSHA256 h = new HMACSHA256(Encoding.UTF8.GetBytes(ClientSecret)))
-                assinatura = Convert.ToBase64String(h.ComputeHash(Encoding.UTF8.GetBytes(assinar)));
+            List<string> chaves = new List<string>();
+            foreach (string k in dados.Keys) if (k != "sign") chaves.Add(k);
+            chaves.Sort(StringComparer.Ordinal);
+            StringBuilder sb = new StringBuilder();
+            foreach (string k in chaves)
+            {
+                object v = dados[k];
+                if (sb.Length > 0) sb.Append('&');
+                sb.Append(k).Append('=').Append(v is string ? (string)v : Json.Escrever(v));
+            }
+            return sb.ToString() + GatewaySufixo;
+        }
 
-            req.Date = agora;
-            req.Headers["hi-params-encrypt"] = ClientId;
-            req.Headers["Authorization"] = "Signature signature=\"" + assinatura + "\", keyId=\"" + ClientId +
-                "\",algorithm=\"hmac-sha256\", headers=\"@request-target date hi-params-encrypt\"";
-            string digest = string.IsNullOrEmpty(corpo) ? DigestVazio
-                : Convert.ToBase64String(SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(corpo)));
-            req.Headers["Digest"] = "SHA-256=" + digest;
+        internal static string Assinar(IDictionary<string, object> dados)
+        {
+            byte[] resumo = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(TextoParaAssinar(dados)));
+            return Convert.ToBase64String(CifrarComAChaveDoGateway(resumo));
+        }
+
+        /// <summary>RSA com preenchimento PKCS#1 v1.5, so a operacao publica.</summary>
+        internal static byte[] CifrarComAChaveDoGateway(byte[] dados)
+        {
+            byte[] der = Convert.FromBase64String(ChavePublica);
+            int i = 0;
+            while (i + 4 < der.Length && !(der[i] == 0x02 && der[i + 1] == 0x82 && der[i + 2] == 0x01 && der[i + 3] == 0x01 && der[i + 4] == 0x00)) i++;
+            byte[] modulo = new byte[256];
+            Array.Copy(der, i + 5, modulo, 0, 256);
+            using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
+            {
+                RSAParameters p = new RSAParameters();
+                p.Modulus = modulo;
+                p.Exponent = new byte[] { 0x01, 0x00, 0x01 };
+                rsa.ImportParameters(p);
+                return rsa.Encrypt(dados, false);
+            }
         }
 
         /// <summary>O caminho com a consulta, sem esquema e host: e o que entra na assinatura.</summary>

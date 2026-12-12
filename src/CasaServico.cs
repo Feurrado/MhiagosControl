@@ -173,8 +173,8 @@ namespace MhiagosControl
 
         // ---------------- login ----------------
 
-        /// <summary>Troca o code por tokens e le a lista. fim recebe a falha, ou nulo. Sai do fundo.</summary>
-        public static void Entrar(string code, Action<Exception> fim)
+        /// <summary>Entra com e-mail e senha e le a lista. fim recebe a falha, ou nulo. Sai do fundo.</summary>
+        public static void Entrar(string email, string senha, Action<Exception> fim)
         {
             NoFundo("login", delegate
             {
@@ -183,7 +183,7 @@ namespace MhiagosControl
                 {
                     ConnectLifeNuvem nova = new ConnectLifeNuvem(null, null);
                     nova.UsarCofre = false;
-                    nova.TrocarCodigo(code);
+                    nova.EntrarComSenha(email, senha);
                     if (!CofreConnectLife.Gravar(nova.RefreshToken, nova.SourceId))
                         Log.Write("ConnectLife: acesso nao gravado no cofre");
                     nova.UsarCofre = true;
