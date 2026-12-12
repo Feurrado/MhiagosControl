@@ -1,8 +1,9 @@
-"""Cliente da nuvem ConnectLife (Hisense), porte do src/ConnectLife.cs do Mhiagos.
+"""Cliente da nuvem ConnectLife (Hisense).
 
-Os aparelhos nao abrem porta na rede local: tudo passa pela nuvem. O acesso e o
-OAuth2 do cliente que a Hisense publicou para o Home Assistant; as chamadas vao
-para a API de terceiros (juapi-3rd), assinadas com HMAC-SHA256 nos cabecalhos.
+Os aparelhos nao abrem porta na rede local: tudo passa pela nuvem. O login e o do app
+atual: e-mail e senha no Gigya, o JWT dele vira um code no OAuth da Hisense e o code vira
+access/refresh token. As chamadas vao para o gateway europeu, com a assinatura RSA dos
+parametros. A senha so e usada na hora de entrar: o que fica guardado e o refresh token.
 
 O refresh token GIRA a cada renovacao: quem guarda tem de gravar o novo sempre
 (evento ao_mudar_token), senao a sessao cai na proxima renovacao.
@@ -10,27 +11,46 @@ O refresh token GIRA a cada renovacao: quem guarda tem de gravar o novo sempre
 
 import base64
 import hashlib
-import hmac
 import json
 import logging
+import secrets
 import threading
 import time
 import uuid
-from email.utils import formatdate
-from urllib.parse import quote, urlencode, urlsplit, parse_qs
 
 import httpx
 
-CLIENT_ID = "9793620883275788"
-CLIENT_SECRET = "7h1m3gZVlILyBvIFBNmzXwoFYLhkGqG9NQd2jBzuZCqJKCTyCtYwQtXi4tVBjg9B"
-URL_LOGIN = "https://oauth.hijuconn.com/login"
+CLIENT_ID = "5065059336212"
+CLIENT_SECRET = "07swfKgvJhC3ydOUS9YV_SwVz0i4LKqlOLGNUukYHVMsJRF1b-iWeUGcNlXyYCeK"
+RETORNO = "https://api.connectlife.io/swagger/oauth2-redirect.html"
+URL_AUTORIZAR = "https://oauth.hijuconn.com/oauth/authorize"
 URL_TOKEN = "https://oauth.hijuconn.com/oauth/token"
-RETORNO = "https://my.home-assistant.io/redirect/oauth"
-BASE = "https://juapi-3rd.hijuconn.com"
+GIGYA_CHAVE = "4_yhTWQmHFpZkQZDSV1uV-_A"
+URL_GIGYA_LOGIN = "https://accounts.eu1.gigya.com/accounts.login"
+URL_GIGYA_JWT = "https://accounts.eu1.gigya.com/accounts.getJWT"
+BASE = "https://clife-eu-gateway.hijuconn.com"
+GATEWAY_APP_ID = "47110565134383"
+GATEWAY_APP_SECRET = "yOzhz6junYno-nmULM3Wr7PU_dpSZN22ZdluvVWZ4uW5ZwwG8fIGCHTbrhcnU-iv"
+GATEWAY_SUFIXO = "D9519A4B756946F081B7BB5B5E8D1197"
+GATEWAY_VERSAO = "5.0"
+GATEWAY_FUSO = "1.0"
+GATEWAY_IDIOMA = "12"
+GATEWAY_AGENTE = "connectlife/mhiagos"
+GIGYA_ACEITE_PENDENTE = 206001
 
 TOKEN_INVALIDO = 100026
 RANDSTR_REPETIDO = 101005
-DIGEST_VAZIO = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+
+# Chave publica do gateway (RSA 2048, SubjectPublicKeyInfo em base64).
+_CHAVE_PUBLICA = (
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyyWrNG6q475HIHu7sMVu"
+    "vHof6vlgPeixmxa4EL/UsvVvHPz33NnWoQetQqit9TBNzUjMXw0KlY9PXM4iqHUU"
+    "U+dSyNDq1jZWIiJ2C2FccppswJtIKL3NRMFvT9PFh6NlP/4FUcQKojgKFbF7Kacc"
+    "JPKYHlwaO7qgoIjLxAHlSOXGpucJcOkPzT2EqsSVnW8sn8kenvNmghXDayhgxsh6"
+    "AyxK4kehJplEnmX/iYCfNoFXknGcLqFWYccgBz3fybvx30C/0IgU1980L8QsUAv5"
+    "esZmN8ugnbRgLRxKRlkQQLxQAiZMZdKTAx665YflT3YMHJvEFE8c2XFgoxHzSMc4"
+    "BwIDAQAB"
+)
 
 log = logging.getLogger("connectlife")
 
@@ -60,55 +80,41 @@ def novo_source_id():
     return "td001002000" + hashlib.md5(semente.encode()).hexdigest()
 
 
-def endereco_de_login(estado):
-    return (URL_LOGIN + "?response_type=code&client_id=" + CLIENT_ID +
-            "&redirect_uri=" + quote(RETORNO, safe="") + "&state=" + quote(estado, safe=""))
+def _modulo_e_expoente():
+    der = base64.b64decode(_CHAVE_PUBLICA)
+    i = der.index(b"\x02\x82\x01\x01\x00") + 5
+    n = int.from_bytes(der[i:i + 256], "big")
+    return n, 65537
 
 
-def extrair_codigo(colado):
-    """O code no endereco colado (final, pagina intermediaria do HA) ou sozinho."""
-    texto = (colado or "").strip()
-    if not texto:
-        return None
-    if "://" not in texto and "code=" not in texto:
-        return texto if " " not in texto else None
-    p = _consulta(texto)
-    for _ in range(3):
-        if "code" in p:
-            break
-        aninhado = p.get("redirect", "")
-        if "?" not in aninhado:
-            break
-        p = _consulta(aninhado)
-    return p.get("code") or None
+_N, _E = _modulo_e_expoente()
 
 
-def extrair_estado(colado):
-    """O state do endereco colado (final ou da pagina intermediaria do HA), ou None sem ele."""
-    texto = (colado or "").strip()
-    if "?" not in texto:
-        return None
-    p = _consulta(texto)
-    for _ in range(3):
-        if "state" in p:
-            return p["state"]
-        aninhado = p.get("redirect", "")
-        if "?" not in aninhado:
-            break
-        p = _consulta(aninhado)
-    return None
+def rsa_cifrar(dados, n=None, e=None):
+    """RSA com preenchimento PKCS#1 v1.5 (tipo 2), so a operacao publica, sem biblioteca."""
+    n = n or _N
+    e = e or _E
+    k = (n.bit_length() + 7) // 8
+    if len(dados) > k - 11:
+        raise ValueError("dados grandes demais para a chave")
+    enchimento = b""
+    while len(enchimento) < k - 3 - len(dados):
+        enchimento += bytes(b for b in secrets.token_bytes(k) if b)
+    enchimento = enchimento[:k - 3 - len(dados)]
+    m = int.from_bytes(b"\x00\x02" + enchimento + b"\x00" + dados, "big")
+    return pow(m, e, n).to_bytes(k, "big")
 
 
-def _consulta(texto):
-    q = texto.split("?", 1)[1] if "?" in texto else texto
-    q = q.split("#", 1)[0]
-    return {k: v[0] for k, v in parse_qs(q, keep_blank_values=True).items()}
-
-
-def _caminho(url):
-    """Caminho com a consulta, sem esquema e host: e o que entra na assinatura."""
-    s = urlsplit(url)
-    return s.path + ("?" + s.query if s.query else "")
+def assinar_parametros(dados):
+    """sign = RSA(SHA-256("k=v&..." em ordem de chave + sufixo)), em base64."""
+    itens = []
+    for k in sorted(k for k in dados if k != "sign"):
+        v = dados[k]
+        if isinstance(v, (dict, list)):
+            v = json.dumps(v, separators=(",", ":"))
+        itens.append("%s=%s" % (k, v))
+    resumo = hashlib.sha256(("&".join(itens) + GATEWAY_SUFIXO).encode()).digest()
+    return base64.b64encode(rsa_cifrar(resumo)).decode()
 
 
 def _texto(v):
@@ -146,20 +152,57 @@ class ConnectLife:
 
     # ---------------- token ----------------
 
-    def trocar_codigo(self, code):
+    def entrar_com_senha(self, email, senha):
+        """E-mail e senha da ConnectLife: Gigya -> JWT -> code -> token. A senha nao fica guardada."""
+        ident = self._gigya(URL_GIGYA_LOGIN, {"loginID": email, "password": senha, "APIKey": GIGYA_CHAVE})
+        if ident.get("errorCode") or ident.get("errorMessage"):
+            if ident.get("errorCode") == GIGYA_ACEITE_PENDENTE:
+                raise ConnectLifeErro("Abra o app da ConnectLife e aceite os termos novos antes de entrar aqui.", True)
+            log.warning("login recusado %s %s", ident.get("errorCode"), ident.get("errorMessage"))
+            raise ConnectLifeErro("E-mail ou senha da ConnectLife nao conferem.", True)
+        uid = _texto(ident.get("UID"))
+        cookie = (ident.get("sessionInfo") or {}).get("cookieValue")
+        if not uid or not cookie:
+            raise ConnectLifeErro("A ConnectLife respondeu o login de um jeito estranho.", True)
+        jwt = self._gigya(URL_GIGYA_JWT, {"APIKey": GIGYA_CHAVE, "login_token": cookie}).get("id_token")
+        if not jwt:
+            raise ConnectLifeErro("A ConnectLife nao entregou o token de entrada.", True)
+        try:
+            r = self._http.post(URL_AUTORIZAR, json={
+                "client_id": CLIENT_ID, "redirect_uri": RETORNO, "idToken": jwt,
+                "response_type": "code", "thirdType": "CDC", "thirdClientId": uid})
+        except httpx.HTTPError as e:
+            raise ConnectLifeErro("Sem resposta da ConnectLife: " + type(e).__name__) from e
+        try:
+            corpo = r.json()
+        except ValueError:
+            corpo = {}
+        code = _texto(corpo.get("code")) if r.status_code == 200 else None
+        if not code:
+            log.warning("autorizacao recusada %s %s", r.status_code, r.text[:300])
+            raise ConnectLifeErro("A ConnectLife recusou a autorizacao (%s)." % (
+                _texto(corpo.get("error_description")) or r.status_code), True)
         self._token({"grant_type": "authorization_code", "code": code, "redirect_uri": RETORNO,
                      "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET})
+
+    def _gigya(self, url, campos):
+        try:
+            r = self._http.post(url, data=campos)
+            return r.json() if r.status_code == 200 else {"errorCode": r.status_code, "errorMessage": r.text[:200]}
+        except httpx.HTTPError as e:
+            raise ConnectLifeErro("Sem resposta da ConnectLife: " + type(e).__name__) from e
+        except ValueError:
+            raise ConnectLifeErro("Resposta estranha da ConnectLife.") from None
 
     def _renovar(self):
         if not self.refresh_token:
             raise ConnectLifeErro("Sem acesso a ConnectLife: entre de novo.", True)
-        self._token({"grant_type": "refresh_token", "refresh_token": self.refresh_token,
+        self._token({"grant_type": "refresh_token", "refresh_token": self.refresh_token, "redirect_uri": RETORNO,
                      "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET})
 
     def _token(self, campos):
         try:
-            r = self._http.post(URL_TOKEN, content=urlencode(campos),
-                                headers={"Content-Type": "application/x-www-form-urlencoded"})
+            r = self._http.post(URL_TOKEN, data=campos)
         except httpx.HTTPError as e:
             raise ConnectLifeErro("Sem resposta da ConnectLife: " + type(e).__name__) from e
         if r.status_code != 200:
@@ -222,48 +265,35 @@ class ConnectLife:
         self._chamar(BASE + "/device/pu/property/set", "POST",
                      {"puid": puid, "properties": {k: str(v) for k, v in props.items()}})
 
-    def _sistema(self):
-        ts = str(int(time.time() * 1000))
-        return {
-            "timeStamp": ts, "version": "8.1", "languageId": "1", "timezone": "UTC",
-            "randStr": hashlib.md5((uuid.uuid4().hex + ts).encode()).hexdigest(),
-            "appId": CLIENT_ID, "sourceId": self.source_id, "platformId": 5,
-        }
-
     def _chamar(self, url, metodo, carga=None, repetir_token=True, repetir_rand=True):
-        access = self._acesso()
-        dados = dict(carga or {})
-        dados.update(self._sistema())
-        corpo = None
-        alvo = url
-        if metodo == "GET":
-            # Mesma montagem do app: sem escapar, como a assinatura espera.
-            alvo = url + "?" + "&".join(k + "=" + _texto(v) for k, v in dados.items())
-        else:
-            dados["accessToken"] = access
-            corpo = json.dumps(dados, separators=(",", ":"), ensure_ascii=False)
-
-        cab = self._assinatura(metodo, alvo, corpo)
-        cab["Content-Type"] = "application/json"
-        if metodo == "GET":
-            cab["accessToken"] = access
+        dados = {
+            "accessToken": self._acesso(), "appId": GATEWAY_APP_ID, "appSecret": GATEWAY_APP_SECRET,
+            "languageId": GATEWAY_IDIOMA, "randStr": secrets.token_hex(16),
+            "timeStamp": str(int(time.time() * 1000)), "timezone": GATEWAY_FUSO, "version": GATEWAY_VERSAO,
+        }
+        dados.update(carga or {})
+        dados["sign"] = assinar_parametros(dados)
+        cab = {"User-Agent": GATEWAY_AGENTE}
         try:
             if metodo == "GET":
-                r = self._http.get(httpx.URL(alvo), headers=cab)
+                r = self._http.get(url, params=dados, headers=cab)
             else:
-                r = self._http.post(alvo, content=corpo.encode("utf-8"), headers=cab)
+                r = self._http.post(url, json=dados, headers=cab)
         except httpx.HTTPError as e:
             raise ConnectLifeErro("Sem resposta da ConnectLife: " + type(e).__name__) from e
 
+        caminho = url.replace(BASE, "")
         if r.status_code != 200:
-            log.warning("%s respondeu %s %s", _caminho(url), r.status_code, r.text[:300])
+            log.warning("%s respondeu %s %s", caminho, r.status_code, r.text[:300])
             if pede_login_na_api(r.status_code):
                 raise ConnectLifeErro("A sessao da ConnectLife expirou: entre de novo.", True)
             raise ConnectLifeErro("Falha temporaria da ConnectLife.")
         try:
-            o = r.json()
-        except ValueError:
-            raise ConnectLifeErro("Resposta estranha da ConnectLife.") from None
+            o = r.json().get("response")
+        except (ValueError, AttributeError):
+            o = None
+        if not isinstance(o, dict):
+            raise ConnectLifeErro("Resposta estranha da ConnectLife.")
         resultado = _texto(o.get("resultCode"))
         if resultado is None or resultado == "0":
             return o
@@ -274,7 +304,7 @@ class ConnectLife:
         except ValueError:
             codigo = 0
         desc = _texto(o.get("errorDesc")) or _texto(o.get("msg")) or ""
-        log.warning("%s erro %s %s", _caminho(url), codigo_texto, desc)
+        log.warning("%s erro %s %s", caminho, codigo_texto, desc)
         if codigo == TOKEN_INVALIDO and repetir_token:
             with self._trava:
                 self._access = None
@@ -284,21 +314,6 @@ class ConnectLife:
         if codigo == TOKEN_INVALIDO:
             raise ConnectLifeErro("A sessao da ConnectLife expirou: entre de novo.", True)
         raise ConnectLifeErro("A ConnectLife respondeu erro %s %s" % (codigo_texto, desc))
-
-    @staticmethod
-    def _assinatura(metodo, url, corpo):
-        data = formatdate(usegmt=True)
-        assinar = CLIENT_ID + "\n" + metodo + " " + _caminho(url) + "\ndate: " + data + \
-            "\nhi-params-encrypt: " + CLIENT_ID + "\n"
-        sig = base64.b64encode(hmac.new(CLIENT_SECRET.encode(), assinar.encode(), hashlib.sha256).digest()).decode()
-        digest = DIGEST_VAZIO if not corpo else base64.b64encode(hashlib.sha256(corpo.encode("utf-8")).digest()).decode()
-        return {
-            "Date": data,
-            "hi-params-encrypt": CLIENT_ID,
-            "Authorization": 'Signature signature="' + sig + '", keyId="' + CLIENT_ID +
-                             '",algorithm="hmac-sha256", headers="@request-target date hi-params-encrypt"',
-            "Digest": "SHA-256=" + digest,
-        }
 
 
 def _aparelho(d):

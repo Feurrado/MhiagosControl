@@ -7,7 +7,7 @@ from unittest import mock
 from comum import AR, Base  # primeiro: prepara o ambiente
 
 from app import casa, main, servico  # noqa: E402
-from app.connectlife import extrair_codigo, extrair_estado  # noqa: E402
+from app import connectlife  # noqa: E402
 
 META = {"t_power": {"grava": True, "valores": {}, "faixas": []},
         "t_temp": {"grava": True, "valores": {}, "faixas": [[16, 30]]},
@@ -124,30 +124,95 @@ class Entradas(Base):
         self.assertEqual(enviados, [{"t_power": "1", "t_temp": "24"}])
 
 
-class LoginOAuth(Base):
-    FINAL = "https://my.home-assistant.io/redirect/oauth?code=COD123&state=%s"
-
-    def test_state_e_codigo_do_endereco(self):
-        self.assertEqual(extrair_codigo(self.FINAL % "abc"), "COD123")
-        self.assertEqual(extrair_estado(self.FINAL % "abc"), "abc")
-        aninhado = "https://my.home-assistant.io/redirect/_change/?redirect=oauth%2F%3Fcode%3DCOD9%26state%3Dxyz"
-        self.assertEqual(extrair_codigo(aninhado), "COD9")
-        self.assertEqual(extrair_estado(aninhado), "xyz")
-        self.assertIsNone(extrair_estado("COD123"))
-
-    def test_login_de_outro_pedido_e_recusado(self):
-        servico._estado_login = "certo"
+class LoginComSenha(Base):
+    def test_rota_chama_o_servico_com_e_mail_e_senha(self):
         entradas = []
-        with mock.patch.object(servico, "entrar_com_codigo", lambda code: entradas.append(code)):
-            r = self.cliente.post("/api/conta/codigo", headers=self.cab, json={"colado": self.FINAL % "errado"})
-            self.assertEqual(r.status_code, 400)
-            r = self.cliente.post("/api/conta/codigo", headers=self.cab, json={"colado": self.FINAL % "certo"})
+        with mock.patch.object(servico, "entrar_com_senha", lambda e, s: entradas.append((e, s))):
+            r = self.cliente.post("/api/conta/senha", headers=self.cab, json={"email": " a@b.com ", "senha": "x"})
             self.assertEqual(r.status_code, 200)
-        self.assertEqual(entradas, ["COD123"])
+            r = self.cliente.post("/api/conta/senha", headers=self.cab, json={"email": "a@b.com"})
+            self.assertEqual(r.status_code, 422)
+            r = self.cliente.post("/api/conta/senha", json={"email": "a@b.com", "senha": "x"})
+            self.assertEqual(r.status_code, 401)
+        self.assertEqual(entradas, [("a@b.com", "x")])
 
-    def test_sem_login_aberto_nenhum_state_vale(self):
-        servico._estado_login = None
-        self.assertFalse(servico.estado_de_login_valido("qualquer"))
+    def _nuvem(self, gigya_ok=True, autoriza_ok=True):
+        import httpx
+        chamadas = []
+
+        def resp(req):
+            u = str(req.url)
+            chamadas.append(u.split("?")[0])
+            if "accounts.login" in u:
+                if not gigya_ok:
+                    return httpx.Response(200, json={"errorCode": 403042, "errorMessage": "invalid"})
+                return httpx.Response(200, json={"UID": "U1", "sessionInfo": {"cookieValue": "COOKIE"}})
+            if "getJWT" in u:
+                return httpx.Response(200, json={"id_token": "JWT"})
+            if u.endswith("/oauth/authorize"):
+                return httpx.Response(200, json={"code": "COD"} if autoriza_ok else {"resultCode": 1, "error_description": "Invalid client"})
+            if u.endswith("/oauth/token"):
+                chamadas.append(req.content.decode())
+                return httpx.Response(200, json={"access_token": "AT", "refresh_token": "RT", "expires_in": 3600})
+            return httpx.Response(404)
+        gravados = []
+        n = connectlife.ConnectLife(None, None, lambda r, s: gravados.append(r),
+                                    cliente=httpx.Client(transport=httpx.MockTransport(resp)))
+        return n, chamadas, gravados
+
+    def test_entrar_percorre_gigya_jwt_codigo_e_token(self):
+        n, chamadas, gravados = self._nuvem()
+        n.entrar_com_senha("a@b.com", "segredo")
+        self.assertEqual(n.refresh_token, "RT")
+        self.assertEqual(gravados, ["RT"])
+        self.assertIn("grant_type=authorization_code", chamadas[-1])
+        self.assertIn("code=COD", chamadas[-1])
+        self.assertNotIn("segredo", " ".join(chamadas))
+
+    def test_senha_errada_pede_login(self):
+        n, _, gravados = self._nuvem(gigya_ok=False)
+        with self.assertRaises(connectlife.ConnectLifeErro) as e:
+            n.entrar_com_senha("a@b.com", "errada")
+        self.assertTrue(e.exception.pede_login)
+        self.assertEqual(gravados, [])
+
+    def test_autorizacao_recusada_pede_login(self):
+        n, _, _ = self._nuvem(autoriza_ok=False)
+        with self.assertRaises(connectlife.ConnectLifeErro) as e:
+            n.entrar_com_senha("a@b.com", "x")
+        self.assertIn("Invalid client", str(e.exception))
+
+
+class AssinaturaDoGateway(Base):
+    def test_rsa_pkcs1_v15_desfaz_com_a_chave_privada(self):
+        p, q, e = 2**127 - 1, 2**89 - 1, 65537
+        n = p * q
+        d = pow(e, -1, (p - 1) * (q - 1))
+        k = (n.bit_length() + 7) // 8
+        for _ in range(20):
+            c = connectlife.rsa_cifrar(b"12345678", n, e)
+            self.assertEqual(len(c), k)
+            m = pow(int.from_bytes(c, "big"), d, n).to_bytes(k, "big")
+            self.assertEqual(m[:2], b"\x00\x02")
+            corpo = m[2:]
+            i = corpo.index(b"\x00")
+            self.assertGreaterEqual(i, 8)
+            self.assertNotIn(b"\x00", corpo[:i])
+            self.assertEqual(corpo[i + 1:], b"12345678")
+
+    def test_chave_publica_do_gateway_tem_2048_bits(self):
+        self.assertEqual(connectlife._N.bit_length(), 2048)
+        self.assertEqual(len(connectlife.rsa_cifrar(b"x" * 32)), 256)
+
+    def test_assina_chaves_em_ordem_sem_o_proprio_sign_e_json_compacto(self):
+        import base64
+        import hashlib
+        visto = []
+        with mock.patch.object(connectlife, "rsa_cifrar", lambda dados, *a: visto.append(dados) or dados):
+            sig = connectlife.assinar_parametros({"b": "2", "a": "1", "sign": "x", "p": {"k": "v", "z": 1}})
+        esperado = hashlib.sha256(('a=1&b=2&p={"k":"v","z":1}' + connectlife.GATEWAY_SUFIXO).encode()).digest()
+        self.assertEqual(visto, [esperado])
+        self.assertEqual(sig, base64.b64encode(esperado).decode())
 
 
 IP_REAL = main.ip_do_cliente
