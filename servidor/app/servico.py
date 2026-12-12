@@ -4,16 +4,14 @@ Mesma logica do ServicoCasa do Mhiagos (src/CasaServico.cs e src/CasaLavadora.cs
 para o historico do servidor e o do PC baterem quando sincronizam.
 """
 
-import hmac
 import json
 import logging
 import os
-import secrets
 import threading
 import time
 
 from . import avisos, banco, casa, tabelas
-from .connectlife import ConnectLife, ConnectLifeErro, ar_condicionado, lavadora, endereco_de_login
+from .connectlife import ConnectLife, ConnectLifeErro, ar_condicionado, lavadora
 
 log = logging.getLogger("servico")
 
@@ -33,7 +31,6 @@ _aparelhos = []
 _metas = {}
 _ultima_leitura = 0
 _erro = None
-_estado_login = None
 _acordar = threading.Event()
 _lendo = threading.Lock()
 _ultimo_cliente = 0
@@ -120,23 +117,9 @@ def receber_conta(refresh_token, source_id):
     ler()
 
 
-def url_de_login():
-    global _estado_login
-    _estado_login = secrets.token_urlsafe(16)
-    return endereco_de_login(_estado_login)
-
-
-def estado_de_login_valido(estado):
-    """O state veio do login que este servidor abriu agora (tempo constante)."""
-    esperado = _estado_login
-    return bool(esperado) and hmac.compare_digest(str(estado), esperado)
-
-
-def entrar_com_codigo(code):
-    global _estado_login
+def entrar_com_senha(email, senha):
     n = ConnectLife(None, None, _gravar_token)
-    n.trocar_codigo(code)
-    _estado_login = None          # um state vale para um login so
+    n.entrar_com_senha(email, senha)
     _usar(n)
     ler()
 

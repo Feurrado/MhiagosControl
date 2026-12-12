@@ -17,9 +17,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
 from . import automatico, avisos, banco, casa, clima, metricas, servico, sistema
-from .connectlife import ConnectLifeErro, ar_condicionado, extrair_codigo, extrair_estado
+from .connectlife import ConnectLifeErro, ar_condicionado
 
-VERSAO = "1.20.0"
+VERSAO = "1.21.0"
 # Versao do formato de /api/aparelhos (docs/CONTRATO-CASA.md). O app do PC so usa o servidor
 # como fonte da Casa a partir da que ele conhece; sobe quando um campo muda de sentido ou some.
 CONTRATO = 1
@@ -248,22 +248,14 @@ def receber_conta(c: Conta):
     return servico.situacao()
 
 
-@app.get("/api/conta/login", dependencies=[Depends(autorizado)])
-def login_url():
-    return {"url": servico.url_de_login()}
+class Senha(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    senha: str = Field(min_length=1, max_length=256)
 
 
-@app.post("/api/conta/codigo", dependencies=[Depends(autorizado)])
-def login_codigo(c: Codigo):
-    code = extrair_codigo(c.colado)
-    if not code:
-        raise HTTPException(400, "nenhum code no endereco colado")
-    # O endereco final traz o state do pedido: tem de ser o deste servidor (senao e o
-    # login de outra conta, colado por engano ou de proposito).
-    estado = extrair_estado(c.colado)
-    if estado is not None and not servico.estado_de_login_valido(estado):
-        raise HTTPException(400, "este endereco nao e do login aberto agora: abra o login de novo")
-    servico.entrar_com_codigo(code)
+@app.post("/api/conta/senha", dependencies=[Depends(autorizado)])
+def login_senha(c: Senha):
+    servico.entrar_com_senha(c.email.strip(), c.senha)
     return servico.situacao()
 
 

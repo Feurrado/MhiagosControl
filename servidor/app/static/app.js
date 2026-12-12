@@ -165,12 +165,9 @@ $("salvarChave").onclick = () => {
   $("chave").classList.add("oculto");
   atualizar(); carregarPref();
 };
-$("abrirLogin").onclick = async () => {
-  try { const r = await api("conta/login"); window.open(r.url, "_blank"); } catch (e) { aviso(e.message); }
-};
-$("enviarCodigo").onclick = async ev => {
+$("enviarLogin").onclick = async ev => {
   ev.target.disabled = true;
-  try { await api("conta/codigo", "POST", { colado: $("colado").value }); atualizar(); }
+  try { await api("conta/senha", "POST", { email: $("loginEmail").value, senha: $("loginSenha").value }); $("loginSenha").value = ""; atualizar(); }
   catch (e) { aviso("Falhou: " + e.message); }
   finally { ev.target.disabled = false; }
 };

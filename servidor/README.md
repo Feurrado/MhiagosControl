@@ -48,9 +48,7 @@ do SQLite (consistente com o serviço gravando), confere a cópia e guarda as 14
 30 3 * * * /opt/mhiagos-casa/backup.sh >> /var/log/mhiagos-casa-backup.log 2>&1
 ```
 
-Depois abra `http://<servidor>:8765`, cole a chave do `.env`, clique em
-"Abrir o login", entre com a conta ConnectLife e cole o endereço final do
-my.home-assistant.io. Os dados ficam no volume `mhiagos-casa_dados`.
+Depois abra `http://<servidor>:8765`, cole a chave do `.env`, entre com a conta ConnectLife (e-mail e senha) e clique em "Conectar". A senha não fica guardada. Os dados ficam no volume `mhiagos-casa_dados`.
 
 ## API
 
@@ -71,7 +69,7 @@ Todas as rotas pedem `Authorization: Bearer <MHIAGOS_CHAVE>`, menos `/api/saude`
 | `GET /api/eventos?desde=<epoch>` | início e fim de ciclo, erros, comandos |
 | `GET /api/mudancas?desde=<versao>` | espera longa: responde quando algo muda (ou em 25 s) com a versão nova |
 | `GET /api/resumo-mes` | custo estimado do mês, do anterior e do anterior até o mesmo dia |
-| `GET/POST/DELETE /api/conta`, `/api/conta/login`, `/api/conta/codigo` | login ConnectLife do servidor |
+| `GET/POST/DELETE /api/conta` e `POST /api/conta/senha` | login ConnectLife do servidor |
 
 Variáveis: `MHIAGOS_PERIODO` (s entre leituras, 60), `MHIAGOS_DIAS_AR` (dias de
 histórico do ar, 400).
