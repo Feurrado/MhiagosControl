@@ -72,7 +72,7 @@ namespace MhiagosControl
             RolarNaVertical();
 
             _login = new CartaoDeLogin();
-            _login.Conectar += delegate(object s, EventArgs e) { Conectar(_login.Codigo); };
+            _login.Conectar += delegate(object s, EventArgs e) { Conectar(); };
             Controls.Add(_login);
 
             _titulo = new Label();
@@ -157,7 +157,6 @@ namespace MhiagosControl
         {
             base.OnVisibleChanged(e);
             ServicoCasa.PaginaVisivel(Visible);
-            _login.Vigiar(Visible && !_logado);
         }
 
         protected override void Dispose(bool disposing)
@@ -205,7 +204,6 @@ namespace MhiagosControl
             _ajustes.Visible = _logado && _abas.SelectedIndex == 2;
             _vazio.Visible = _logado && painel && _cartoes.Count == 0 && !ServicoCasa.Buscando && ServicoCasa.UltimaLeitura != DateTime.MinValue;
             _vazio.Text = T.CasaSemAparelhos;
-            _login.Vigiar(!_logado && Visible);
             AtualizarSituacao();
             // Rearranja so se a leitura mudou algum cartao, ou se trocou o modo (login, aba).
             bool modo = _logado != _logadoAnterior || painel != _painelAnterior;
@@ -216,19 +214,19 @@ namespace MhiagosControl
 
         // ---------------- nuvem ----------------
 
-        private void Conectar(string colado)
+        private void Conectar()
         {
-            string erro;
-            string code = ConnectLifeNuvem.ExtrairCodigo(colado, _login.Estado, out erro);
-            if (code == null) { _login.Mostrar(erro, true); return; }
+            string email = _login.Email, senha = _login.Senha;
+            if (email.Length == 0 || senha.Length == 0) { _login.Mostrar(T.CasaFalta, true); return; }
 
             _login.Ocupado(true);
             _login.Mostrar(T.CasaConectando, false);
-            ServicoCasa.Entrar(code, delegate(Exception ex)
+            ServicoCasa.Entrar(email, senha, delegate(Exception ex)
             {
                 NaInterface(delegate
                 {
                     _login.Ocupado(false);
+                    _login.LimparSenha();
                     if (ex != null) { _login.Mostrar(Mensagem(ex), true); return; }
                     _login.Limpar();
                     PuxarDoServico();
@@ -460,23 +458,18 @@ namespace MhiagosControl
     // =====================================================================
 
     /// <summary>
-    /// O cartao de entrada: faixa com a marca, tres passos e o campo do
-    /// endereco. Vigia a area de transferencia enquanto espera: copiado o
-    /// endereco da pagina final, conecta sozinho, sem precisar colar.
+    /// O cartao de entrada: faixa com a marca e os campos de e-mail e senha da
+    /// conta ConnectLife. A senha vai so para a ConnectLife e nao e guardada.
     /// </summary>
     internal sealed class CartaoDeLogin : Card
     {
         public event EventHandler Conectar;
-        public string Estado { get; private set; }
-        public string Codigo { get { return _campo.Texto; } }
+        public string Email { get { return _email.Texto.Trim(); } }
+        public string Senha { get { return _senha.Texto; } }
 
         private readonly Label _titulo, _sub, _status, _nota;
-        private readonly Passo[] _passos;
-        private readonly FlatBtn _btGoogle, _btColar, _btConectar;
-        private readonly CampoDeTexto _campo;
-        private readonly System.Windows.Forms.Timer _vigia;
-        private string _ultimoVisto;
-        private bool _abriu;
+        private readonly FlatBtn _btConectar;
+        private readonly CampoDeTexto _email, _senha;
 
         private static readonly int Faixa = Ui.S(112);
         private static readonly Font FonteMarca = new Font(Ui.Tipo.Exibicao, Ui.Pt(17f), FontStyle.Bold);
@@ -484,49 +477,29 @@ namespace MhiagosControl
 
         public CartaoDeLogin()
         {
-            Estado = ConnectLifeNuvem.NovoEstado();
-
             _titulo = Rotulo(T.CasaLoginTitulo, Ui.FontAppName, Ui.Text);
             _sub = Rotulo(T.CasaLoginSub, Ui.FontBase, Ui.Muted);
 
-            _passos = new Passo[]
-            {
-                new Passo(1, T.CasaPasso1), new Passo(2, T.CasaPasso2), new Passo(3, T.CasaPasso3)
-            };
-            foreach (Passo p in _passos) Controls.Add(p);
+            _email = new CampoDeTexto();
+            _email.Placeholder = T.CasaEmail;
+            _email.Confirmar += delegate { _senha.Focalizar(); };
+            Controls.Add(_email);
 
-            _btGoogle = new FlatBtn();
-            _btGoogle.Primary = true;
-            _btGoogle.Text = T.CasaEntrarGoogle;
-            _btGoogle.Font = Ui.FontMed;
-            _btGoogle.Click += delegate { AbrirNavegador(); };
-            Controls.Add(_btGoogle);
-
-            _campo = new CampoDeTexto();
-            _campo.Placeholder = T.CasaColeAqui;
-            _campo.Confirmar += delegate { if (Conectar != null) Conectar(this, EventArgs.Empty); };
-            Controls.Add(_campo);
-
-            _btColar = new FlatBtn();
-            _btColar.Text = T.CasaColar;
-            _btColar.Click += delegate
-            {
-                try { if (Clipboard.ContainsText()) _campo.Texto = Clipboard.GetText().Trim(); }
-                catch (Exception ex) { Log.Error("colar endereco da ConnectLife", ex); }
-            };
-            Controls.Add(_btColar);
+            _senha = new CampoDeTexto();
+            _senha.Placeholder = T.CasaSenha;
+            _senha.Senha = true;
+            _senha.Confirmar += delegate { if (Conectar != null) Conectar(this, EventArgs.Empty); };
+            Controls.Add(_senha);
 
             _btConectar = new FlatBtn();
+            _btConectar.Primary = true;
+            _btConectar.Font = Ui.FontMed;
             _btConectar.Text = T.CasaConectar;
             _btConectar.Click += delegate { if (Conectar != null) Conectar(this, EventArgs.Empty); };
             Controls.Add(_btConectar);
 
             _status = Rotulo("", Ui.FontSmall, Ui.Muted);
             _nota = Rotulo(T.CasaNota, Ui.FontSmall, Ui.Faint);
-
-            _vigia = new System.Windows.Forms.Timer();
-            _vigia.Interval = 800;
-            _vigia.Tick += delegate { OlharAreaDeTransferencia(); };
         }
 
         private Label Rotulo(string texto, Font f, Color cor)
@@ -538,46 +511,6 @@ namespace MhiagosControl
             return l;
         }
 
-        private void AbrirNavegador()
-        {
-            Estado = ConnectLifeNuvem.NovoEstado();
-            _abriu = true;
-            // O que ja estava copiado antes de abrir nao vale como resposta.
-            try { _ultimoVisto = Clipboard.ContainsText() ? Clipboard.GetText() : null; } catch { }
-            // Sem a elevacao do app: a conta Google entra num navegador comum.
-            if (!Navegador.Abrir(ConnectLifeNuvem.EnderecoDeLogin(Estado)))
-            {
-                Mostrar(T.CasaSemNavegador, true);
-                return;
-            }
-            Mostrar(T.CasaEsperando, false);
-        }
-
-        /// <summary>Liga ou desliga a vigia da area de transferencia.</summary>
-        public void Vigiar(bool ligar)
-        {
-            if (ligar) _vigia.Start(); else _vigia.Stop();
-        }
-
-        private void OlharAreaDeTransferencia()
-        {
-            if (!_abriu || !_btConectar.Enabled) return;
-            string texto;
-            try
-            {
-                if (!Clipboard.ContainsText()) return;
-                texto = Clipboard.GetText();
-            }
-            catch { return; }   // outro programa segurando a area de transferencia
-            if (texto == _ultimoVisto) return;
-            _ultimoVisto = texto;
-            if (texto.IndexOf("code", StringComparison.Ordinal) < 0 ||
-                texto.IndexOf("home-assistant", StringComparison.OrdinalIgnoreCase) < 0) return;
-
-            _campo.Texto = texto.Trim();
-            if (Conectar != null) Conectar(this, EventArgs.Empty);
-        }
-
         public void Mostrar(string texto, bool erro)
         {
             _status.Text = texto ?? "";
@@ -587,27 +520,24 @@ namespace MhiagosControl
 
         public void Ocupado(bool ocupado)
         {
-            _btConectar.Enabled = _btGoogle.Enabled = _btColar.Enabled = !ocupado;
+            _btConectar.Enabled = !ocupado;
             _btConectar.Text = ocupado ? T.CasaConectandoCurto : T.CasaConectar;
         }
 
+        /// <summary>Esvazia a senha logo que o login termina, com sucesso ou nao.</summary>
+        public void LimparSenha() { _senha.Texto = ""; }
+
         public void Limpar()
         {
-            _campo.Texto = "";
+            _email.Texto = "";
+            _senha.Texto = "";
             _status.Text = "";
-            _abriu = false;
         }
 
         private void Relayout()
         {
             PaginaCasa p = Parent as PaginaCasa;
             if (p != null) p.Arranjar();
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) _vigia.Dispose();
-            base.Dispose(disposing);
         }
 
         /// <summary>Posiciona o conteudo na largura dada e devolve a altura.</summary>
@@ -620,20 +550,9 @@ namespace MhiagosControl
             y = Bloco(_titulo, m, y, iw) + Ui.S(4);
             y = Bloco(_sub, m, y, iw) + Ui.S(18);
 
-            foreach (Passo p in _passos)
-            {
-                int h = p.Altura(iw);
-                p.SetBounds(m, y, iw, h);
-                y += h + Ui.S(8);
-            }
-            y += Ui.S(10);
-
-            _btGoogle.SetBounds(m, y, iw, Ui.S(42));
-            y += Ui.S(42) + Ui.S(16);
-
-            int bc = TextRenderer.MeasureText(_btColar.Text, _btColar.Font).Width + Ui.S(28);
-            _campo.SetBounds(m, y, iw - bc - Ui.S(8), Ui.S(36));
-            _btColar.SetBounds(m + iw - bc, y, bc, Ui.S(36));
+            _email.SetBounds(m, y, iw, Ui.S(36));
+            y += Ui.S(36) + Ui.S(10);
+            _senha.SetBounds(m, y, iw, Ui.S(36));
             y += Ui.S(36) + Ui.S(10);
 
             _btConectar.SetBounds(m, y, iw, Ui.S(36));
@@ -700,44 +619,6 @@ namespace MhiagosControl
         }
     }
 
-    /// <summary>Um passo numerado: circulo com o numero e o texto ao lado.</summary>
-    internal sealed class Passo : Control
-    {
-        private readonly int _n;
-
-        public Passo(int n, string texto)
-        {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            _n = n;
-            Text = texto;
-            Font = Ui.FontBase;
-        }
-
-        private int Recuo { get { return Ui.S(36); } }
-
-        public int Altura(int w)
-        {
-            Size s = TextRenderer.MeasureText(Text, Font, new Size(w - Recuo, 0), TextFormatFlags.WordBreak);
-            return Math.Max(Ui.S(26), s.Height + Ui.S(4));
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            using (SolidBrush b = new SolidBrush(Ui.Surface)) g.FillRectangle(b, ClientRectangle);
-            Ui.Smooth(g);
-            Rectangle c = new Rectangle(0, 0, Ui.S(24), Ui.S(24));
-            using (SolidBrush b = new SolidBrush(Ui.AccentSoft)) g.FillEllipse(b, c);
-            TextRenderer.DrawText(g, _n.ToString(), Ui.FontMed, c, Ui.AccentText,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(Recuo, Ui.S(2), Width - Recuo, Height), Ui.Text,
-                TextFormatFlags.Left | TextFormatFlags.WordBreak);
-        }
-    }
-
     /// <summary>Campo de texto com moldura arredondada e texto de exemplo.</summary>
     internal sealed class CampoDeTexto : Control
     {
@@ -778,6 +659,8 @@ namespace MhiagosControl
             BackColor = Color.Transparent;
             Cursor = Cursors.IBeam;
         }
+
+        public void Focalizar() { _box.Focus(); }
 
         protected override void OnClick(EventArgs e) { _box.Focus(); base.OnClick(e); }
 
@@ -1207,25 +1090,19 @@ namespace MhiagosControl
         public static string CasaSemAparelhos { get { return P("Nenhum aparelho nesta conta ConnectLife.", "No appliances in this ConnectLife account."); } }
 
         public static string CasaLoginTitulo { get { return P("Conecte sua casa", "Connect your home"); } }
-        public static string CasaLoginSub { get { return P("Controle o ar-condicionado e a lava e seca Hisense daqui, com a mesma conta do app ConnectLife.", "Control your Hisense air conditioner and washer dryer from here, with the same account as the ConnectLife app."); } }
+        public static string CasaLoginSub { get { return P("Controle o ar-condicionado e a lava e seca Hisense daqui, com o e-mail e a senha da conta ConnectLife.", "Control your Hisense air conditioner and washer dryer from here, with your ConnectLife account email and password."); } }
         public static string CasaFaixaSub { get { return P("Ar-condicionado e lava e seca", "Air conditioner and washer"); } }
-        public static string CasaPasso1 { get { return P("Clique em Entrar com Google. Na página da ConnectLife, role até SIGN IN BY GOOGLE e escolha sua conta.", "Click Sign in with Google. On the ConnectLife page, scroll to SIGN IN BY GOOGLE and pick your account."); } }
-        public static string CasaPasso2 { get { return P("No fim, o navegador abre uma página do Home Assistant. É esperado: copie o endereço da barra (Ctrl+L, Ctrl+C).", "At the end the browser opens a Home Assistant page. That is expected: copy the address bar (Ctrl+L, Ctrl+C)."); } }
-        public static string CasaPasso3 { get { return P("O Mhiagos percebe o endereço copiado e conecta sozinho. Se não, cole abaixo.", "Mhiagos notices the copied address and connects by itself. If not, paste it below."); } }
-        public static string CasaEntrarGoogle { get { return P("Entrar com Google", "Sign in with Google"); } }
-        public static string CasaColeAqui { get { return P("Endereço da página final (my.home-assistant.io...)", "Final page address (my.home-assistant.io...)"); } }
-        public static string CasaColar { get { return P("Colar", "Paste"); } }
+        public static string CasaEmail { get { return P("E-mail da conta ConnectLife", "ConnectLife account email"); } }
+        public static string CasaSenha { get { return P("Senha", "Password"); } }
+        public static string CasaFalta { get { return P("Digite o e-mail e a senha.", "Enter the email and password."); } }
+        public static string CasaSenhaErrada { get { return P("E-mail ou senha da ConnectLife não conferem. Entre com a senha da conta, não com o Google.", "ConnectLife email or password do not match. Sign in with the account password, not Google."); } }
+        public static string CasaAceitarTermos { get { return P("Abra o app da ConnectLife e aceite os termos novos antes de entrar aqui.", "Open the ConnectLife app and accept the new terms before signing in here."); } }
         public static string CasaConectar { get { return P("Conectar", "Connect"); } }
         public static string CasaConectandoCurto { get { return P("Conectando...", "Connecting..."); } }
         public static string CasaConectando { get { return P("Conectando à ConnectLife...", "Connecting to ConnectLife..."); } }
-        public static string CasaEsperando { get { return P("Esperando você entrar no navegador e copiar o endereço da página final.", "Waiting for you to sign in and copy the final page address."); } }
-        public static string CasaNota { get { return P("O acesso fica guardado no Gerenciador de Credenciais do Windows. A página final é do Home Assistant porque foi para ele que a Hisense publicou esse login.", "Access is kept in Windows Credential Manager. The final page belongs to Home Assistant because that is who Hisense published this login for."); } }
-        public static string CasaSemNavegador { get { return P("Não consegui abrir o navegador.", "Could not open the browser."); } }
+        public static string CasaNota { get { return P("A senha vai só para a ConnectLife e não fica guardada. O acesso fica no Gerenciador de Credenciais do Windows.", "The password goes only to ConnectLife and is not stored. Access is kept in Windows Credential Manager."); } }
 
-        public static string CasaColeVazio { get { return P("Cole o endereço da página para onde o navegador foi levado.", "Paste the address of the page the browser ended on."); } }
-        public static string CasaSemCodigo { get { return P("Esse endereço não tem o código de login. Copie o da página final, depois de entrar com o Google.", "That address has no login code. Copy the final page's address, after signing in with Google."); } }
-        public static string CasaEstadoAntigo { get { return P("Esse endereço é de uma tentativa anterior. Clique em Entrar com Google de novo.", "That address is from an earlier attempt. Click Sign in with Google again."); } }
-        public static string CasaLoginRecusado { get { return P("A ConnectLife recusou o login: o código já foi usado ou expirou. Entre com o Google de novo.", "ConnectLife refused the login: the code was used or expired. Sign in with Google again."); } }
+        public static string CasaLoginRecusado { get { return P("A ConnectLife recusou o login. Confira o e-mail e a senha e tente de novo.", "ConnectLife refused the login. Check the email and password and try again."); } }
         public static string CasaSessaoExpirou { get { return P("O acesso à ConnectLife expirou. Entre de novo.", "ConnectLife access expired. Please sign in again."); } }
         public static string CasaFalhaTemporaria { get { return P("A nuvem da ConnectLife não respondeu direito. Tento de novo em instantes.", "The ConnectLife cloud did not answer properly. Retrying shortly."); } }
         public static string CasaSemInternet { get { return P("Sem conexão com a nuvem da ConnectLife.", "No connection to the ConnectLife cloud."); } }

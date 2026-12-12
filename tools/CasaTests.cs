@@ -282,26 +282,24 @@ namespace MhiagosControl
 
         private static void CasaCodigoDoLogin()
         {
-            Secao("casa: code do login pelo navegador");
-            string erro;
-            Igual("ABC123", ConnectLifeNuvem.ExtrairCodigo(ConnectLifeNuvem.Retorno + "?code=ABC123&state=xyz", "xyz", out erro),
-                "endereco final");
-            // O formato que o navegador do Thiago mostrou de verdade.
-            Igual("0a1b2c3d4e5f60718293a4b5c6d7e8f9", ConnectLifeNuvem.ExtrairCodigo(
-                "https://my.home-assistant.io/redirect/_change/?redirect=oauth%2F%3Fcode%3D0a1b2c3d4e5f60718293a4b5c6d7e8f9%26state%3DXy_estadoDeTeste12345a",
-                "Xy_estadoDeTeste12345a", out erro), "pagina intermediaria /redirect/_change/");
-            Igual("CODIGO", ConnectLifeNuvem.ExtrairCodigo("  CODIGO ", "x", out erro), "codigo sozinho");
-            Verdade(ConnectLifeNuvem.ExtrairCodigo(ConnectLifeNuvem.Retorno + "?code=X&state=outro", "esperado", out erro) == null && erro == T.CasaEstadoAntigo,
-                "endereco de tentativa anterior e recusado");
-            Verdade(ConnectLifeNuvem.ExtrairCodigo("https://oauth.hijuconn.com/login?response_type=code&client_id=1", "x", out erro) == null && erro == T.CasaSemCodigo,
-                "a pagina de login colada por engano nao vira code");
-            Verdade(ConnectLifeNuvem.ExtrairCodigo("", "x", out erro) == null && erro == T.CasaColeVazio, "vazio pede o endereco");
-
-            string url = ConnectLifeNuvem.EnderecoDeLogin("est");
-            Verdade(url.StartsWith("https://oauth.hijuconn.com/login?") && url.Contains("state=est") &&
-                url.Contains("redirect_uri=https%3A%2F%2Fmy.home-assistant.io%2Fredirect%2Foauth"), "endereco de login montado");
-            Igual("/clife-svc/pu/x?a=1", ConnectLifeNuvem.Caminho("https://juapi-3rd.hijuconn.com/clife-svc/pu/x?a=1"),
-                "a assinatura usa o caminho com a consulta");
+            Secao("casa: assinatura do gateway e login por senha");
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["b"] = "2";
+            d["a"] = "1";
+            d["sign"] = "x";
+            Dictionary<string, object> p = new Dictionary<string, object>();
+            p["k"] = "v";
+            p["z"] = 1L;
+            d["p"] = p;
+            Igual("a=1&b=2&p={\"k\":\"v\",\"z\":1}" + ConnectLifeNuvem.GatewaySufixo, ConnectLifeNuvem.TextoParaAssinar(d),
+                "texto da assinatura: ordem de chave, sem o sign, JSON compacto");
+            Igual(256, ConnectLifeNuvem.CifrarComAChaveDoGateway(new byte[32]).Length, "RSA 2048 devolve 256 bytes");
+            Verdade(ConnectLifeNuvem.Assinar(d) != ConnectLifeNuvem.Assinar(d), "o preenchimento aleatorio muda a cifra, mas ela e sempre valida");
+            Verdade(Convert.FromBase64String(ConnectLifeNuvem.Assinar(d)).Length == 256, "assinatura em base64 de 256 bytes");
+            Igual("5065059336212", ConnectLifeNuvem.ClientId, "cliente do app atual");
+            Verdade(ConnectLifeNuvem.Base.StartsWith("https://clife-eu-gateway."), "gateway europeu");
+            Igual("/clife-svc/pu/x?a=1", ConnectLifeNuvem.Caminho("https://clife-eu-gateway.hijuconn.com/clife-svc/pu/x?a=1"),
+                "o caminho com a consulta");
         }
 
         private static void CasaJsonEAparelhos()
