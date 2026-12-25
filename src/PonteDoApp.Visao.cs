@@ -104,7 +104,7 @@ namespace MhiagosControl
             {
                 Dictionary<string, object> x = D();
                 x["titulo"] = ServicoCasa.Logado ? T.NavCasa : T.VisaoConecteCasa;
-                x["texto"] = !ServicoCasa.Logado ? T.CasaResumoSemConta : ServicoCasa.Buscando ? T.CasaCarregando : T.CasaSemAparelhos;
+                x["texto"] = ServicoCasa.TextoSemAparelhos;
                 r["convite"] = x;
             }
             else r["convite"] = null;

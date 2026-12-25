@@ -46,4 +46,5 @@ Respostas: 200 feito, 400 propriedade recusada, 404 aparelho desconhecido, 409 s
   entra quando o servidor não responde, está sem conta, com contrato antigo ou com leitura parada
   há mais de 5 minutos, e fica por 2 minutos antes de tentar o servidor de novo.
 - A cada 6 horas uma leitura vai direto à nuvem, para o login do PC não vencer por falta de uso.
+- Sem conta ConnectLife no PC (3.1.2), a Casa funciona só pelo servidor; não há reserva.
 - `servidorfonte=0` no `casa.ini` desliga isso e volta ao comportamento anterior.

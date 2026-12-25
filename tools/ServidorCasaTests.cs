@@ -1,6 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Threading;
 
 namespace MhiagosControl
 {
@@ -10,6 +14,86 @@ namespace MhiagosControl
     /// </summary>
     public static partial class Tests
     {
+        /// <summary>Sem conta ConnectLife no PC, a Casa vive so do servidor (um de mentira, em localhost).</summary>
+        private static void CasaSoPeloServidor()
+        {
+            FieldInfo chave = typeof(ServidorCasa).GetField("_chave", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo falhou = typeof(ServidorCasa).GetField("_fonteFalhouEm", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo ler = typeof(ServicoCasa).GetMethod("LerAgora", BindingFlags.NonPublic | BindingFlags.Static);
+            object chaveAntes = chave.GetValue(null);
+            PreferenciasCasa prefAntes = ServicoCasa.Pref;
+            ServicoCasa.PararSimulacao();
+            System.Net.Sockets.TcpListener livre = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            livre.Start();
+            int porta = ((IPEndPoint)livre.LocalEndpoint).Port;
+            livre.Stop();
+            HttpListener h = new HttpListener();
+            h.Prefixes.Add("http://localhost:" + porta + "/");
+            bool logado = true;
+            string comando = null;
+            h.Start();
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    while (true)
+                    {
+                        HttpListenerContext c = h.GetContext();
+                        if (c.Request.HttpMethod == "POST")
+                            using (StreamReader sr = new StreamReader(c.Request.InputStream)) comando = c.Request.Url.AbsolutePath + sr.ReadToEnd();
+                        long agora = ServidorCasa.Seg(DateTime.Now);
+                        byte[] b = Encoding.UTF8.GetBytes("{\"contrato\":1,\"agora\":" + agora + ",\"ultimaLeitura\":" + agora + ",\"logado\":" +
+                            (logado ? "true" : "false") + ",\"lista\":[{\"puid\":\"X1\",\"tipo\":\"999\",\"online\":true,\"estado\":{\"t_power\":\"1\"}}]}");
+                        c.Response.OutputStream.Write(b, 0, b.Length);
+                        c.Response.Close();
+                    }
+                }
+                catch (Exception) { }   // o listener fechou
+            });
+            t.IsBackground = true;
+            t.Start();
+            try
+            {
+                PreferenciasCasa p = new PreferenciasCasa();
+                ServicoCasa.Pref = p;
+                Verdade(!ServicoCasa.Logado, "so pelo servidor: sem conta e sem servidor, convida a conectar");
+                ServidorCasa.Desligado = false;
+                chave.SetValue(null, "teste");
+                falhou.SetValue(null, DateTime.MinValue);
+                p.Servidor = "http://localhost:" + porta;
+                Verdade(ServicoCasa.Logado, "so pelo servidor: servidor configurado basta para a Casa");
+                ler.Invoke(null, null);
+                Verdade(ServicoCasa.Aparelhos.Count == 1 && ServicoCasa.Aparelhos[0].Puid == "X1" && ServicoCasa.Erro == null,
+                    "so pelo servidor: aparelhos lidos sem conta no PC");
+                using (ManualResetEvent fim = new ManualResetEvent(false))
+                {
+                    Exception erro = null;
+                    ServicoCasa.Enviar("X1", new Dictionary<string, string> { { "t_power", "0" } }, delegate(Exception ex) { erro = ex; fim.Set(); });
+                    Verdade(fim.WaitOne(10000) && erro == null && comando != null && comando.StartsWith("/api/aparelhos/X1/comando") && comando.Contains("t_power"),
+                        "so pelo servidor: comando enviado sem conta no PC");
+                }
+                logado = false;
+                ler.Invoke(null, null);
+                Verdade(!ServicoCasa.Logado && ServicoCasa.Aparelhos.Count == 0, "so pelo servidor: servidor sem conta volta ao convite");
+                logado = true;
+                ler.Invoke(null, null);
+                Verdade(ServicoCasa.Logado && ServicoCasa.Aparelhos.Count == 1, "so pelo servidor: a conta voltou no servidor, a Casa volta");
+                h.Close();
+                ler.Invoke(null, null);
+                Verdade(ServicoCasa.Logado && ServicoCasa.Aparelhos.Count == 1 && ServicoCasa.Erro != null,
+                    "so pelo servidor: servidor fora do ar vira erro, nao convite para conectar");
+            }
+            finally
+            {
+                h.Close();
+                ServidorCasa.Desligado = true;
+                chave.SetValue(null, chaveAntes);
+                falhou.SetValue(null, DateTime.MinValue);
+                ServicoCasa.Pref = prefAntes;
+                ServicoCasa.PararSimulacao();
+            }
+        }
+
         private static void CasaServidor()
         {
             ServidorCasa.Desligado = true;
@@ -68,6 +152,10 @@ namespace MhiagosControl
                     "servidor: ciclo junto vai do inicio mais cedo ao fim mais tarde");
                 Verdade(u[1].Inicio == t0.AddHours(-30), "servidor: ciclos em ordem");
                 Igual(1, CiclosDaLavadora.TerminadosDesde(t0.AddMinutes(1)).Count, "servidor: ciclos para enviar desde a data");
+                Verdade(ServidorCasa.CicloAceito(Ciclo(t0, 3 * 1440, 7, 40)) && !ServidorCasa.CicloAceito(Ciclo(t0, 3 * 1440 + 1, 7, 40)),
+                    "servidor: ciclo de mais de 3 dias nao vai no envio (o servidor recusaria tudo)");
+
+                CasaSoPeloServidor();
 
                 Igual(2, File.ReadAllLines(CiclosDaLavadora.Arquivo).Length, "servidor: arquivo de ciclos regravado com dois");
 

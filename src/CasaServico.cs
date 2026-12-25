@@ -60,10 +60,37 @@ namespace MhiagosControl
 
         public static PreferenciasCasa Pref = new PreferenciasCasa();
 
-        public static bool Logado { get { lock (_trava) return _nuvem != null; } }
+        /// <summary>O servidor da casa respondeu que nao tem conta ConnectLife: sem conta aqui tambem, so resta entrar.</summary>
+        private static bool _servidorSemConta;
+
+        /// <summary>
+        /// Ha de onde ler a Casa: a conta deste PC ou o servidor da casa. So a conta
+        /// do PC contava, e perde-la mostrava "Conecte a casa" com o servidor lendo tudo.
+        /// </summary>
+        public static bool Logado
+        {
+            get
+            {
+                bool semConta;
+                lock (_trava) { if (_nuvem != null) return true; semConta = _servidorSemConta; }
+                return !semConta && ServidorCasa.Escolhido;
+            }
+        }
         public static bool Buscando { get { lock (_trava) return _buscando; } }
         public static DateTime UltimaLeitura { get { lock (_trava) return _ultimaLeitura; } }
         public static string Erro { get { lock (_trava) return _erro; } }
+
+        /// <summary>O que dizer na Visao geral enquanto nao ha aparelho para mostrar.</summary>
+        public static string TextoSemAparelhos
+        {
+            get
+            {
+                if (!Logado) return T.CasaResumoSemConta;
+                string erro = Erro;
+                if (!string.IsNullOrEmpty(erro)) return erro;
+                return Buscando || UltimaLeitura == DateTime.MinValue ? T.CasaCarregando : T.CasaSemAparelhos;
+            }
+        }
 
         public static List<Aparelho> Aparelhos
         {
@@ -114,13 +141,33 @@ namespace MhiagosControl
             if (visivel && (DateTime.Now - UltimaLeitura).TotalSeconds > 10) Ler();
         }
 
+        /// <summary>O endereco do servidor mudou (configurado ou esquecido): refaz o ciclo e le de novo.</summary>
+        internal static void FonteMudou()
+        {
+            bool sobrou = ServidorCasa.Escolhido;
+            lock (_trava)
+            {
+                _servidorSemConta = false;
+                if (_nuvem == null && !sobrou && !_simulado)
+                {
+                    _aparelhos = new List<Aparelho>();
+                    _ultimaLeitura = DateTime.MinValue;
+                    _erro = null;
+                }
+            }
+            Reprogramar();
+            Ler();
+            Avisar();
+        }
+
         private static void Reprogramar()
         {
+            bool peloServidor = ServidorCasa.Escolhido;
             lock (_trava)
             {
                 if (_simulado || !_iniciado) return;
                 int periodo = _visivel ? 30000 : 60000;
-                if (_nuvem == null)
+                if (_nuvem == null && !peloServidor)
                 {
                     if (_ciclo != null) { _ciclo.Dispose(); _ciclo = null; }
                     return;
@@ -239,9 +286,10 @@ namespace MhiagosControl
         /// <summary>Le no fundo, se nao ha leitura em andamento.</summary>
         public static void Ler()
         {
+            bool peloServidor = ServidorCasa.Escolhido;
             lock (_trava)
             {
-                if (_nuvem == null || _buscando || _simulado) return;
+                if ((_nuvem == null && !peloServidor) || _buscando || _simulado) return;
                 _buscando = true;
             }
             Avisar();
@@ -252,14 +300,16 @@ namespace MhiagosControl
         {
             ConnectLifeNuvem nuvem;
             lock (_trava) { nuvem = _nuvem; _buscando = true; }
-            if (nuvem == null) { lock (_trava) _buscando = false; return; }
+            if (nuvem == null && !ServidorCasa.Escolhido) { lock (_trava) _buscando = false; return; }
             try
             {
-                List<Aparelho> lista = ListarPelaFonte(nuvem);
+                List<Aparelho> lista = ListarPelaFonte(ref nuvem);
                 ComMeta(nuvem, lista);
+                bool semFonte = nuvem == null && !ServidorCasa.Escolhido;   // esqueceu o servidor no meio
                 lock (_trava)
                 {
-                    if (nuvem != _nuvem) return;   // saiu da conta no meio
+                    if (nuvem != _nuvem || semFonte) return;   // saiu da conta no meio
+                    _servidorSemConta = false;
                     _aparelhos = lista;
                     _ultimaLeitura = DateTime.Now;
                     _erro = null;
@@ -267,10 +317,10 @@ namespace MhiagosControl
                 }
                 foreach (Aparelho a in lista)
                 {
-                    if (a.Lavadora) { CiclosDaLavadora.Conferir(a, Pref); Diagnostico.Atualizar(nuvem, a); continue; }
+                    if (a.Lavadora) { CiclosDaLavadora.Conferir(a, Pref); if (nuvem != null) Diagnostico.Atualizar(nuvem, a); continue; }
                     if (!a.ArCondicionado) continue;
                     HistoricoDoAr.Registrar(a, DateTime.Now);
-                    Diagnostico.Atualizar(nuvem, a);
+                    if (nuvem != null) Diagnostico.Atualizar(nuvem, a);
                     Alertas.Conferir(a, Pref);
                 }
                 ConferirTimer();
@@ -293,6 +343,17 @@ namespace MhiagosControl
                 if (esqueceu) { Log.Write("ConnectLife: acesso recusado duas vezes, conta esquecida"); Reprogramar(); }
                 else if (ex.PedeLogin) Log.Write("ConnectLife: acesso recusado, nova tentativa na proxima leitura");
             }
+            catch (ServidorSemContaErro ex)
+            {
+                // So chega aqui sem conta neste PC: volta o convite para entrar.
+                lock (_trava)
+                {
+                    if (nuvem != _nuvem) return;
+                    _servidorSemConta = true;
+                    _aparelhos = new List<Aparelho>();
+                    _erro = ex.Message;
+                }
+            }
             catch (Exception ex)
             {
                 Log.Error("ConnectLife: leitura", ex);
@@ -307,9 +368,10 @@ namespace MhiagosControl
 
         /// <summary>
         /// A lista pelo servidor da casa, quando ele e a fonte; senao (ou se ele
-        /// falhar) direto da nuvem, como sempre foi.
+        /// falhar) direto da nuvem, como sempre foi. Sem conta neste PC (nuvem nula)
+        /// so ha o servidor. nuvem volta nula se a conta do PC foi esquecida aqui.
         /// </summary>
-        private static List<Aparelho> ListarPelaFonte(ConnectLifeNuvem nuvem)
+        private static List<Aparelho> ListarPelaFonte(ref ConnectLifeNuvem nuvem)
         {
             bool forcar, diretaVencida;
             lock (_trava)
@@ -317,19 +379,66 @@ namespace MhiagosControl
                 forcar = _forcarLeitura; _forcarLeitura = false;
                 diretaVencida = (DateTime.UtcNow - _ultimaDireta).TotalHours >= HorasEntreDiretas;
             }
-            if (!diretaVencida && ServidorCasa.Fonte)
+            if (nuvem == null) return PeloServidor(forcar);
+            if (ServidorCasa.Fonte)
             {
-                try { return ServidorCasa.Aparelhos(forcar); }
+                List<Aparelho> doServidor = null;
+                try { doServidor = ServidorCasa.Aparelhos(forcar); }
                 catch (Exception ex) { ServidorCasa.FonteFalhou(ex); }
+                if (doServidor != null)
+                {
+                    if (diretaVencida) RenovarConta(ref nuvem);
+                    return doServidor;
+                }
             }
             List<Aparelho> lista = nuvem.ListarAparelhos();
             lock (_trava) _ultimaDireta = DateTime.UtcNow;
             return lista;
         }
 
-        /// <summary>Um comando pelo servidor da casa, quando ele e a fonte. Falso: mande direto.</summary>
-        private static bool DefinirPeloServidor(string puid, Dictionary<string, string> props, bool semBipe)
+        /// <summary>Sem conta neste PC: a falha do servidor e a resposta, nao ha outra fonte.</summary>
+        private static List<Aparelho> PeloServidor(bool forcar)
         {
+            try { return ServidorCasa.Aparelhos(forcar); }
+            catch (ServidorSemContaErro) { throw; }
+            catch (IOException ex) { throw new ConnectLifeErro(T.CasaPeloServidorFalhou(ex.Message), false); }
+        }
+
+        /// <summary>
+        /// A leitura direta que mantem o login do PC vivo, com a lista ja lida pelo
+        /// servidor: uma recusa aqui nao pode tirar os aparelhos da tela. Recusada
+        /// duas vezes, a conta do PC e esquecida e a Casa segue so pelo servidor.
+        /// </summary>
+        private static void RenovarConta(ref ConnectLifeNuvem nuvem)
+        {
+            try { nuvem.ListarAparelhos(); }
+            catch (ConnectLifeErro ex)
+            {
+                if (ex.PedeLogin)
+                {
+                    lock (_trava)
+                    {
+                        if (nuvem != _nuvem || !EsquecerConta(ref _primeiraRecusa, DateTime.UtcNow)) return;   // tenta de novo na proxima
+                        CofreConnectLife.Apagar();
+                        _nuvem = nuvem = null;
+                    }
+                    Log.Write("ConnectLife: acesso do PC recusado duas vezes, conta esquecida; a Casa segue pelo servidor");
+                    return;
+                }
+                Log.Write("ConnectLife: renovacao do acesso do PC falhou: " + ex.Message);
+            }
+            catch (Exception ex) { Log.Error("ConnectLife: renovacao do acesso do PC", ex); }
+            lock (_trava) _ultimaDireta = DateTime.UtcNow;
+        }
+
+        /// <summary>Um comando pelo servidor da casa, quando ele e a fonte. Falso: mande direto. Sem conta no PC, lanca.</summary>
+        private static bool DefinirPeloServidor(ConnectLifeNuvem nuvem, string puid, Dictionary<string, string> props, bool semBipe)
+        {
+            if (nuvem == null)
+            {
+                try { ServidorCasa.Comando(puid, props, semBipe); return true; }
+                catch (IOException ex) { throw new ConnectLifeErro(T.CasaPeloServidorFalhou(ex.Message), false); }
+            }
             if (!ServidorCasa.Fonte) return false;
             try { ServidorCasa.Comando(puid, props, semBipe); return true; }
             catch (Exception ex) { ServidorCasa.FonteFalhou(ex); return false; }
@@ -349,6 +458,7 @@ namespace MhiagosControl
                 lock (_metas) _metas.TryGetValue(chave, out m);
                 if (m == null)
                 {
+                    if (nuvem == null) continue;   // so pelo servidor: vale o que o estado mostra
                     try { m = nuvem.Propriedades(a.Tipo, a.CodigoDoModelo); }
                     catch (Exception ex) { Log.Write("ConnectLife: propriedades de " + chave + " indisponiveis: " + ex.Message); }
                     if (m != null && m.Count > 0) lock (_metas) _metas[chave] = m;
@@ -412,7 +522,7 @@ namespace MhiagosControl
             ConnectLifeNuvem nuvem;
             bool simulado;
             lock (_trava) { nuvem = _nuvem; simulado = _simulado; }
-            if (nuvem == null || simulado) { if (fim != null) fim(null); return; }
+            if ((nuvem == null && !ServidorCasa.Escolhido) || simulado) { if (fim != null) fim(null); return; }
             Aparelho a = Achar(puid);
             bool semBipe = SemBipe && a != null && a.ArCondicionado && Grava(a, "t_beep");
             NoFundo("comando", delegate
@@ -421,7 +531,7 @@ namespace MhiagosControl
                 try
                 {
                     // Pelo servidor vai tudo num pedido so: ele divide em partes e cuida do bipe.
-                    List<Dictionary<string, string>> partes = DefinirPeloServidor(puid, props, semBipe)
+                    List<Dictionary<string, string>> partes = DefinirPeloServidor(nuvem, puid, props, semBipe)
                         ? new List<Dictionary<string, string>>() : Partes(props);
                     for (int i = 0; i < partes.Count; i++)
                     {
@@ -461,10 +571,11 @@ namespace MhiagosControl
         public static void Atualizar()
         {
             ConnectLifeNuvem nuvem;
+            bool peloServidor = ServidorCasa.Escolhido;
             lock (_trava)
             {
                 nuvem = _nuvem;
-                if (nuvem == null || _simulado) return;
+                if ((nuvem == null && !peloServidor) || _simulado) return;
                 _buscando = true;
             }
             Avisar();
@@ -479,7 +590,7 @@ namespace MhiagosControl
                     {
                         Dictionary<string, string> p = new Dictionary<string, string>();
                         p["t_device_info"] = "1";
-                        if (!DefinirPeloServidor(a.Puid, p, false)) nuvem.Definir(a.Puid, p);
+                        if (!DefinirPeloServidor(nuvem, a.Puid, p, false)) nuvem.Definir(a.Puid, p);
                         pediu = true;
                     }
                     catch (Exception ex) { Log.Write("ConnectLife: t_device_info recusado: " + ex.Message); }
