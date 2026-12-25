@@ -35,6 +35,22 @@ namespace MhiagosControl
             EnderecosSemElevacao();
             VersaoEIsolamento();
             EdicaoPublicaENomes(root);
+            LogSemRepeticao();
+        }
+
+        /// <summary>Servidor fora do ar gerava uma linha por minuto: 3.400 iguais no log.</summary>
+        private static void LogSemRepeticao()
+        {
+            Log.EsquecerRepetidas();
+            DateTime t = new DateTime(2026, 12, 25, 12, 0, 0);
+            int rep;
+            Verdade(Log.Entra("casa: servidor fora", t, out rep) && rep == 0, "log: a primeira ocorrencia entra");
+            Verdade(!Log.Entra("casa: servidor fora", t.AddMinutes(1), out rep), "log: a repeticao dentro da janela nao entra");
+            Verdade(!Log.Entra("casa: servidor fora", t.AddMinutes(9), out rep), "log: a repeticao seguinte tambem nao");
+            Verdade(Log.Entra("outra coisa", t.AddMinutes(10), out rep) && rep == 0, "log: mensagem diferente entra");
+            Verdade(Log.Entra("casa: servidor fora", t.AddMinutes(16), out rep) && rep == 2, "log: passada a janela entra de novo, com a contagem das engolidas");
+            Verdade(Log.Entra("casa: servidor fora", t.AddMinutes(60), out rep) && rep == 0, "log: sem repeticoes no meio, a contagem volta a zero");
+            Log.EsquecerRepetidas();
         }
 
         private static void EdicaoPublicaENomes(string root)

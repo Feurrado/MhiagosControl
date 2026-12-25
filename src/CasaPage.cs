@@ -482,11 +482,13 @@ namespace MhiagosControl
 
             _email = new CampoDeTexto();
             _email.Placeholder = T.CasaEmail;
+            _email.Icone = "\uE715";   // envelope: o campo e de e-mail, nao de link
             _email.Confirmar += delegate { _senha.Focalizar(); };
             Controls.Add(_email);
 
             _senha = new CampoDeTexto();
             _senha.Placeholder = T.CasaSenha;
+            _senha.Icone = "\uE72E";   // cadeado
             _senha.Senha = true;
             _senha.Confirmar += delegate { if (Conectar != null) Conectar(this, EventArgs.Empty); };
             Controls.Add(_senha);
