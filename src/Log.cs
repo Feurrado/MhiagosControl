@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -70,6 +71,36 @@ namespace MhiagosControl
             catch { return "        (pilha indisponivel)"; }
         }
 
+        // Uma falha que se repete a cada minuto (servidor fora do ar) enchia o
+        // arquivo: 3.400 linhas iguais empurravam o que importa para o .1 e
+        // dali para o lixo. A mesma mensagem dentro desta janela vira so uma
+        // contagem, escrita na proxima vez que ela passa.
+        internal static readonly TimeSpan JanelaRepetida = TimeSpan.FromMinutes(15);
+        private static readonly System.Collections.Generic.Dictionary<string, KeyValuePair<DateTime, int>> _vistas =
+            new System.Collections.Generic.Dictionary<string, KeyValuePair<DateTime, int>>();
+
+        /// <summary>
+        /// Decide se a mensagem entra agora. Devolve false para repeticao dentro da
+        /// janela; "repetidas" traz quantas foram engolidas desde a ultima gravada.
+        /// </summary>
+        internal static bool Entra(string message, DateTime agora, out int repetidas)
+        {
+            repetidas = 0;
+            if (message == null) return true;
+            KeyValuePair<DateTime, int> v;
+            if (_vistas.TryGetValue(message, out v) && agora - v.Key < JanelaRepetida && agora >= v.Key)
+            {
+                _vistas[message] = new KeyValuePair<DateTime, int>(v.Key, v.Value + 1);
+                return false;
+            }
+            if (v.Value > 0) repetidas = v.Value;
+            if (_vistas.Count > 300) _vistas.Clear();
+            _vistas[message] = new KeyValuePair<DateTime, int>(agora, 0);
+            return true;
+        }
+
+        internal static void EsquecerRepetidas() { lock (_lock) _vistas.Clear(); }
+
         private static void Emit(string level, string message)
         {
             if (_path == null) return;
@@ -77,6 +108,9 @@ namespace MhiagosControl
             {
                 try
                 {
+                    int repetidas;
+                    if (!Entra(message, DateTime.Now, out repetidas)) return;
+                    if (repetidas > 0) message += " (repetida " + repetidas + " vezes desde a ultima)";
                     Rotate();
                     string line = string.Format("{0:yyyy-MM-dd HH:mm:ss} {1} {2}{3}",
                         DateTime.Now, level, message, Environment.NewLine);
