@@ -50,6 +50,9 @@ namespace MhiagosControl
 
         // ---------------- fonte da Casa ----------------
 
+        /// <summary>O servidor esta configurado para ser a fonte da Casa, responda ele agora ou nao.</summary>
+        public static bool Escolhido { get { return Configurado && ServicoCasa.Pref.ServidorFonte; } }
+
         /// <summary>Formato de /api/aparelhos que este app entende (docs\CONTRATO-CASA.md).</summary>
         internal const int ContratoMinimo = 1;
         /// <summary>Depois de uma falha como fonte, a nuvem direta fica por este tempo.</summary>
@@ -67,7 +70,7 @@ namespace MhiagosControl
         {
             get
             {
-                if (!Configurado || !ServicoCasa.Pref.ServidorFonte) return false;
+                if (!Escolhido) return false;
                 lock (_trava) return (DateTime.UtcNow - _fonteFalhouEm).TotalSeconds >= FonteReservaSeg;
             }
         }
@@ -94,7 +97,7 @@ namespace MhiagosControl
         internal static List<Aparelho> AparelhosDe(Dictionary<string, object> r)
         {
             if (r == null || Long(r, "contrato") < ContratoMinimo) throw new IOException(T.ServidorAntigo);
-            if (!Bool(r, "logado", false)) throw new IOException(T.ServidorSemConta);
+            if (!Bool(r, "logado", false)) throw new ServidorSemContaErro();
             long agora = Long(r, "agora"), lida = Long(r, "ultimaLeitura");
             if (lida <= 0 || agora - lida > FonteVelhaSeg) throw new IOException(T.ServidorLeituraVelha);
             List<object> lista = r.ContainsKey("lista") ? r["lista"] as List<object> : null;
@@ -232,6 +235,8 @@ namespace MhiagosControl
             }
             if (Endereco.Length == 0 && EnderecoExterno.Length == 0) Definir("", false);
             Iniciar();
+            lock (_trava) _fonteFalhouEm = DateTime.MinValue;   // endereco novo: tenta ja
+            ServicoCasa.FonteMudou();
             Sincronizar();
         }
 
@@ -248,6 +253,7 @@ namespace MhiagosControl
             Cofre.Apagar(AlvoDoCofre);
             lock (_trava) _chave = "";
             Definir("", false);
+            ServicoCasa.FonteMudou();
         }
 
         private static void Definir(string estado, bool sincronizou)
@@ -322,6 +328,7 @@ namespace MhiagosControl
             List<object> ciclos = new List<object>();
             foreach (KeyValuePair<string, CiclosDaLavadora.Ciclo> kv in CiclosDaLavadora.TerminadosDesde(Epoca(enviadoAte)))
             {
+                if (!CicloAceito(kv.Value)) continue;
                 Dictionary<string, object> c = new Dictionary<string, object>();
                 c["puid"] = kv.Key;
                 c["inicio"] = Seg(kv.Value.Inicio);
@@ -353,6 +360,15 @@ namespace MhiagosControl
             if (recebidas > 0 || ciclosRecebidos > 0)
                 Log.Write("casa: servidor mandou " + recebidas + " amostras e " + ciclosRecebidos + " ciclos");
             Definir(logado ? T.ServidorSincronizado(DateTime.Now) : T.ServidorSemConta, true);
+        }
+
+        /// <summary>
+        /// O servidor recusa o envio inteiro (422) por um ciclo de mais de 3 dias, que o
+        /// PC junta quando fica desligado no meio: um desses parava a sincronizacao toda.
+        /// </summary>
+        internal static bool CicloAceito(CiclosDaLavadora.Ciclo c)
+        {
+            return c.Fim >= c.Inicio && Seg(c.Fim) - Seg(c.Inicio) <= 3 * 86400;
         }
 
         private static List<KeyValuePair<string, AmostraAr>> Amostras(Dictionary<string, object> r)
@@ -781,8 +797,15 @@ namespace MhiagosControl
         public ServidorHttpErro(int status, string mensagem) : base(mensagem) { Status = status; }
     }
 
+    /// <summary>O servidor responde, mas ninguem entrou na conta ConnectLife nele.</summary>
+    internal sealed class ServidorSemContaErro : IOException
+    {
+        public ServidorSemContaErro() : base(T.ServidorSemConta) { }
+    }
+
     public static partial class T
     {
+        public static string CasaPeloServidorFalhou(string m) { return P("Servidor da casa: " + m, "Home server: " + m); }
         public static string ServidorSecao { get { return P("Servidor da casa", "Home server"); } }
         public static string ServidorEnderecoExterno { get { return P("Endereço externo (https://home01.suarede.ts.net)", "External address (https://home01.yournet.ts.net)"); } }
         public static string ServidorEnderecoInterno { get { return P("Endereço interno (192.168.1.100:8765)", "Internal address (192.168.1.100:8765)"); } }

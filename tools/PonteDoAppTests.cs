@@ -148,6 +148,25 @@ namespace MhiagosControl
                 }
             }
 
+            // O arco gira mesmo com a thread da interface presa, que e o caso durante a abertura.
+            using (System.Windows.Forms.Form f = new System.Windows.Forms.Form())
+            {
+                TelaDeAbertura ab = new TelaDeAbertura();
+                ab.Dock = System.Windows.Forms.DockStyle.Fill;
+                f.ShowInTaskbar = false; f.StartPosition = System.Windows.Forms.FormStartPosition.Manual; f.Location = new Point(-3000, -3000);
+                f.Controls.Add(ab);
+                f.Show();
+                using (Bitmap b = new Bitmap(ab.Width, ab.Height)) ab.DrawToBitmap(b, new Rectangle(0, 0, ab.Width, ab.Height));   // fora da tela nao ha pintura
+                int antes = ab.Quadros;
+                System.Threading.Thread.Sleep(500);   // interface presa, sem bombear mensagens
+                Verdade(ab.Quadros - antes >= 8, "janela nova: o arco da abertura gira com a interface ocupada");
+                ab.Visible = false;
+                System.Threading.Thread.Sleep(100);
+                antes = ab.Quadros;
+                System.Threading.Thread.Sleep(100);
+                Igual(antes, ab.Quadros, "janela nova: o arco para quando a pagina entra");
+            }
+
             // --- a ponte, com configuracao num arquivo temporario ---
             string caixa = Path.Combine(Path.GetTempPath(), "MhiagosControlTeste" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(caixa);

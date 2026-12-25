@@ -957,11 +957,7 @@ namespace MhiagosControl
 
         internal string Texto
         {
-            get
-            {
-                if (!ServicoCasa.Logado) return T.CasaResumoSemConta;
-                return ServicoCasa.Buscando ? T.CasaCarregando : T.CasaSemAparelhos;
-            }
+            get { return ServicoCasa.TextoSemAparelhos; }
         }
 
         protected override void OnPaint(PaintEventArgs e)
